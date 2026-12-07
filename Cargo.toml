@@ -15,7 +15,7 @@ tray-icon = "0.26"
 hound = "3.5"
 # COM interfaces windows-sys has none of: DXGI, to find ddagrab's output by its rectangle, and the
 # folder picker. The same 0.62 that cpal and slint already pull in: no new crate in the tree.
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
