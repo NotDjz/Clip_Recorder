@@ -24,7 +24,7 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
 ] }
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
@@ -53,7 +53,7 @@ winresource = "0.1"
 [dev-dependencies]
 i-slint-backend-testing = "=1.18.1"
 # Raw input, for the e2e test's window that turns hotkeys off like League of Legends.
-windows-sys = { version = "0.61", features = ["Win32_UI_Input"] }
+windows-sys = { version = "0.101", features = ["Win32_UI_Input"] }
 
 [profile.release]
 strip = true
