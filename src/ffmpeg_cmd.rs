@@ -350,10 +350,29 @@ pub fn mux_args(video: &Path, audio: &Path, out: &Path, clip: Clip) -> Vec<Strin
     a
 }
 
+/// How long one save step (concat, mix, mux) may run over `bytes` of video. A fixed 30 s killed
+/// a 90 s clip at 240 fps (about 1 GB, read and written, twice for +faststart) on a slow drive,
+/// although nothing had failed: 30 s, plus 1 s per 10 MB, a USB 2 drive's pace.
+pub fn step_timeout(bytes: u64) -> std::time::Duration {
+    std::time::Duration::from_secs(30 + bytes / 10_000_000)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::{BUFFER_OPTIONS, FPS_OPTIONS};
+
+    #[test]
+    fn a_save_step_gets_time_in_proportion_to_the_clip() {
+        use std::time::Duration;
+        assert_eq!(step_timeout(0), Duration::from_secs(30), "a small clip keeps 30 s");
+        assert_eq!(
+            step_timeout(1_000_000_000),
+            Duration::from_secs(130),
+            "1 GB: 90 s at 240 fps"
+        );
+        assert!(step_timeout(2_000_000_000) > step_timeout(1_000_000_000));
+    }
 
     const MP4: Clip = Clip {
         format: ClipFormat::Mp4,

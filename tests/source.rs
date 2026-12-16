@@ -286,6 +286,44 @@ fn the_folder_picker_opens_at_the_clip_folder() {
     );
 }
 
+/// "Check for updates" started the browser from inside our kill-on-close job: Brave joined it and
+/// died, every tab, when the app quit. What the app opens for the user starts out of the job.
+#[test]
+fn what_the_app_opens_starts_out_of_its_job() {
+    let main = code("src/bin/clip-recorder/main.rs", "//");
+    let page = between(&main, "fn open_page(", "\n}\n");
+    assert!(
+        page.contains("job::spawn_outside("),
+        "open_page() starts the browser inside the job"
+    );
+    assert!(
+        !page.contains("ShellExecute"),
+        "ShellExecute starts the browser inside the job"
+    );
+}
+
+/// Quitting (or Windows ending the session, which leaves through the same teardown) during a
+/// save deleted its snapshots and killed its ffmpeg with our job: an empty clip stayed behind.
+/// The teardown waits for the running saves before the capture's folder goes.
+#[test]
+fn the_teardown_waits_for_running_saves_before_the_cleanup() {
+    let main = code("src/bin/clip-recorder/main.rs", "//");
+    let teardown = between(&main, "run_event_loop_until_quit", "Clip Recorder exiting");
+    let wait = teardown
+        .find("save::wait_until_idle(")
+        .expect("the teardown does not wait for saves");
+    let cleanup = teardown.find("capture.cleanup()").expect("no cleanup in the teardown");
+    assert!(wait < cleanup, "the capture's folder goes before the saves end");
+    // At the end of the session a watchdog ends the process after 5 s: it waits for them too.
+    let session = code("src/bin/clip-recorder/session.rs", "//");
+    let watchdog = between(&session, "WM_ENDSESSION && wparam", "return 0;");
+    let wait = watchdog
+        .find("save::wait_until_idle(")
+        .expect("the session's watchdog kills a running save");
+    let kill = watchdog.find("TerminateProcess(").expect("no watchdog");
+    assert!(wait < kill, "the session's watchdog kills a running save");
+}
+
 /// League of Legends turns registered hotkeys off in game: a low-level keyboard hook catches the
 /// press. That hook sees every key the user types, so it must stay a matcher, never a keylogger:
 /// nothing in it logs, formats or keeps a key.

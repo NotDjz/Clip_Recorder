@@ -21,7 +21,7 @@ exclude_globs = [
 
 exclude_re = [
     # main.rs: everything but feedback(), which its tests cover.
-    "src/bin/clip-recorder/main.rs:.*(replace|in) (main|with_app|App::notify|check_health|on_action|register_hotkey|open_settings|adopt_settings_window|browse_folder|apply_settings|tell|save_clip|on_saved|open|error_box)\\b",
+    "src/bin/clip-recorder/main.rs:.*(replace|in) (main|with_app|App::notify|check_health|on_action|register_hotkey|open_settings|adopt_settings_window|browse_folder|apply_settings|tell|save_clip|on_saved|open_folder|open_page|error_box)\\b",
     # capture.rs: probing and driving a real ffmpeg process.
     "src/bin/clip-recorder/capture.rs:.*(replace|in) (ffmpeg_path|works|pipeline|Capture::new|Capture::reprobe|Capture::started_at|Capture::clock_zero|Capture::is_running|Capture::stop|Capture::restart_video|Capture::cleanup|Capture::encoder|Capture::grabber)\\b",
     # save.rs: the UI-thread entry, logging, the ffmpeg runner and the local clip name.

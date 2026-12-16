@@ -2,7 +2,7 @@
 //! It writes its arguments into its output file (the last argument) and exits 0, so a test can
 //! read which inputs a step was given. Copied under another name it misbehaves on purpose:
 //! `ffmpeg-failmix` fails the mix, `ffmpeg-failmux` writes a partial file then fails the mux,
-//! `ffmpeg-empty` writes an empty output.
+//! `ffmpeg-empty` writes an empty output, `ffmpeg-slowmux` takes 3 s over the mux (a slow drive).
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -21,6 +21,9 @@ fn main() {
     let Some(out) = args.last() else { return };
     if name.ends_with("failmix") && step == "mix" {
         std::process::exit(1); // nothing written
+    }
+    if name.ends_with("slowmux") && step == "mux" {
+        std::thread::sleep(std::time::Duration::from_secs(3));
     }
     let content = if name.ends_with("empty") {
         String::new()

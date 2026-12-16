@@ -164,19 +164,30 @@ fn main() {
     // Torn down here, in order, rather than by thread-local destructors at process exit.
     if let Some(mut app) = APP.with(|app| app.borrow_mut().take()) {
         app.audio.stop();
+        // A save still running needs its snapshots, and its ffmpeg dies with our job.
+        if save::running() > 0 {
+            log(&format!("waiting for {} running save(s)", save::running()));
+            if !save::wait_until_idle(save::budget()) {
+                log("gave up waiting for the running saves");
+            }
+        }
         app.capture.cleanup();
         drop(app);
     }
     log("Clip Recorder exiting");
 }
 
-/// A dead ffmpeg is started again a second later; a dead audio stream is reopened.
+/// A dead ffmpeg is started again, a second later at first and longer while it keeps dying
+/// (`restart`); a dead audio stream is reopened.
 fn check_health() {
     // Never return before healing the audio: a capture stuck restarting once stopped a dead
     // loopback from ever coming back.
-    if with_app(|app| app.capture.has_died()).unwrap_or(false) {
-        log("capture ffmpeg died: restarting it");
-        slint::Timer::single_shot(Duration::from_secs(1), || {
+    if let Some(streak) = with_app(|app| app.capture.has_died().then(|| app.capture.streak())).flatten() {
+        let wait = clip_recorder::restart::delay(streak);
+        if clip_recorder::restart::logs(streak) {
+            log(&format!("capture ffmpeg died: restarting it in {}s", wait.as_secs()));
+        }
+        slint::Timer::single_shot(wait, || {
             with_app(|app| app.start_capture(false));
         });
     }
@@ -207,10 +218,10 @@ fn on_action(action: Action) {
         Action::OpenFolder => {
             if let Some(folder) = with_app(|app| folders::clips(&app.config.output_folder)) {
                 let _ = std::fs::create_dir_all(&folder);
-                open(&folder.to_string_lossy());
+                open_folder(&folder.to_string_lossy());
             }
         }
-        Action::Updates => open(RELEASES),
+        Action::Updates => open_page(RELEASES),
         Action::Save => save_clip(),
         Action::Settings => open_settings(),
     }
@@ -256,7 +267,7 @@ fn open_settings() {
             };
             w.on_save(apply_settings);
             w.on_browse(browse_folder);
-            w.on_check_updates(|| open(RELEASES));
+            w.on_check_updates(|| open_page(RELEASES));
             w.on_key_combination(|text, ctrl, alt, shift| {
                 hotkey::format(ctrl, alt, shift, &settings_window::key_name(&text))
                     .unwrap_or_default()
@@ -421,6 +432,13 @@ fn feedback(event: SaveEvent) -> Feedback {
             None,
             banner::HOLD_MS,
         ),
+        SaveEvent::Ended(Err(GiveUp::CaptureDown)) => (
+            Chime::Failed,
+            banner::State::Failed,
+            "Capture interrupted, retrying",
+            None,
+            banner::HOLD_MS,
+        ),
         SaveEvent::Ended(Err(GiveUp::Error)) => (
             Chime::Failed,
             banner::State::Failed,
@@ -445,6 +463,14 @@ fn tell(app: &App, f: Feedback) {
 
 fn save_clip() {
     with_app(|app| {
+        if app.capture.is_down() {
+            log(&format!(
+                "save: capture down ({} deaths in a row), nothing to save",
+                app.capture.streak()
+            ));
+            tell(app, feedback(SaveEvent::Ended(Err(GiveUp::CaptureDown))));
+            return;
+        }
         tell(
             app,
             feedback(SaveEvent::Pressed {
@@ -471,16 +497,16 @@ fn on_saved(outcome: save::Outcome) {
     with_app(|app| tell(app, feedback(SaveEvent::Ended(outcome))));
 }
 
-/// Opens a folder in Explorer or a page in the browser. A failure (no handler for https, for
-/// one) shows nothing on screen, so it is logged.
-fn open(target: &str) {
+/// Opens a folder in Explorer: the shell's own Explorer shows it, nothing of ours starts. A
+/// failure shows nothing on screen, so it is logged.
+fn open_folder(folder: &str) {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let result = unsafe {
         ShellExecuteW(
             std::ptr::null_mut(),
             wide("open").as_ptr(),
-            wide(target).as_ptr(),
+            wide(folder).as_ptr(),
             std::ptr::null(),
             std::ptr::null(),
             SW_SHOWNORMAL,
@@ -488,7 +514,15 @@ fn open(target: &str) {
     };
     // ShellExecuteW reports success with a value above 32.
     if result as isize <= 32 {
-        log(&format!("could not open {target} (ShellExecute {})", result as isize));
+        log(&format!("could not open {folder} (ShellExecute {})", result as isize));
+    }
+}
+
+/// Opens a page in the browser through explorer.exe started out of our job: ShellExecute from
+/// inside it started the browser in the job, killed with the app.
+fn open_page(url: &str) {
+    if let Err(e) = job::spawn_outside("explorer.exe", &[url]) {
+        log(&format!("could not open {url}: {e}"));
     }
 }
 
@@ -544,7 +578,9 @@ mod tests {
         );
         let soon = feedback(SaveEvent::Ended(Err(GiveUp::TooSoon)));
         let lost = feedback(SaveEvent::Ended(Err(GiveUp::Error)));
-        for f in [&soon, &lost] {
+        // A capture dying at every start once answered every press "Not enough footage yet".
+        let down = feedback(SaveEvent::Ended(Err(GiveUp::CaptureDown)));
+        for f in [&soon, &lost, &down] {
             assert_eq!(
                 (f.chime, f.state),
                 (Chime::Failed, banner::State::Failed),
@@ -552,5 +588,9 @@ mod tests {
             );
         }
         assert_ne!(soon.text, lost.text, "too soon must read differently from a lost clip");
+        assert!(
+            down.text != soon.text && down.text != lost.text,
+            "an interrupted capture reads apart from both"
+        );
     }
 }

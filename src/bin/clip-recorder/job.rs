@@ -65,11 +65,39 @@ pub fn contains(job: HANDLE, child: &std::process::Child) -> bool {
     !job.is_null() && unsafe { IsProcessInJob(child.as_raw_handle() as HANDLE, job, &mut inside) } != 0 && inside != 0
 }
 
+/// Starts what must outlive us out of the job (the browser "Check for updates" opens, Explorer):
+/// started from inside it, Brave joined the job and died with all its tabs when the app quit.
+pub fn spawn_outside(program: &str, args: &[&str]) -> std::io::Result<std::process::Child> {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW};
+    let start = |flags| {
+        std::process::Command::new(program)
+            .args(args)
+            .creation_flags(flags)
+            .spawn()
+    };
+    // LIMITS allows a breakaway asked for, never a silent one. A job around ours that forbids
+    // it (a launcher's) refuses the start: then start it inside rather than not at all.
+    start(CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW).or_else(|_| start(CREATE_NO_WINDOW))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::BufRead;
     use std::process::{Command, Stdio};
+
+    /// What we open for the user is not ours to kill when we quit.
+    #[test]
+    fn what_we_open_for_the_user_is_left_out_of_the_job() {
+        ensure_kill_on_close();
+        let mut child = spawn_outside("ping", &["-n", "30", "127.0.0.1"]).unwrap();
+        let inside = contains(handle(), &child);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(!handle().is_null(), "no job to test against");
+        assert!(!inside, "it would die with the app");
+    }
 
     #[test]
     fn the_job_kills_on_close_and_lets_nothing_escape_silently() {

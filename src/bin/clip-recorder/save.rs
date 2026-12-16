@@ -19,8 +19,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const FFMPEG_TIMEOUT: Duration = Duration::from_secs(30);
-
 /// A clip that came out: its length, and whether it carries the game sound (a dead or silent
 /// loopback once downgraded 7 saves in 15 to mic only, each announced as a normal save).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -38,6 +36,54 @@ pub struct Destination<'a> {
     pub format: ClipFormat,
     /// The capture's codec: an HEVC MP4 needs its own tag.
     pub codec: Codec,
+}
+
+/// Saves whose worker still runs: quitting waits for them, or the teardown deleted their files
+/// and the job killed their ffmpeg, leaving an empty clip in the folder.
+static RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Counts one running save for as long as it lives, a panicking worker included.
+struct Running;
+
+/// The longest a save started this session may run, in seconds: what quitting waits for.
+static BUDGET_S: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl Running {
+    /// `longest`: how long this save can run at most (its steps' time limits).
+    fn new(longest: Duration) -> Running {
+        RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        BUDGET_S.fetch_max(longest.as_secs(), std::sync::atomic::Ordering::SeqCst);
+        Running
+    }
+}
+
+/// How long quitting waits for the running saves: the longest one's limits, plus a margin for
+/// its file work. A fixed 60 s gave up under a 1 GB clip's 130 s per step.
+pub fn budget() -> Duration {
+    Duration::from_secs(BUDGET_S.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// How many saves run now.
+pub fn running() -> usize {
+    RUNNING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Waits for the running saves to end, up to `limit`. False if some still run.
+pub fn wait_until_idle(limit: Duration) -> bool {
+    let start = Instant::now();
+    while running() > 0 {
+        if start.elapsed() >= limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
 }
 
 /// Starts a save. `done` runs on the UI thread once, whatever happens.
@@ -62,7 +108,11 @@ pub fn start(capture: &Capture, audio: &Audio, ffmpeg: &Path, clip_seconds: u32,
     };
     match prepare(&source, &mut wav, ffmpeg, clip_seconds, to, save_time, &id) {
         Ok(job) => {
+            // Counted before the worker exists: a quit right after the press still waits.
+            // Concat, mix, mux: three steps at most, each within the job's limit.
+            let running = Running::new(job.timeout * 3 + Duration::from_secs(10));
             std::thread::spawn(move || {
+                let _running = running;
                 let outcome = job.run();
                 let _ = slint::invoke_from_event_loop(move || done(outcome));
             });
@@ -99,6 +149,8 @@ struct Job {
     output: PathBuf,
     clip: Clip,
     started: Instant,
+    /// How long each ffmpeg step may run: in proportion to the clip (`step_timeout`).
+    timeout: Duration,
 }
 
 fn prepare(
@@ -186,6 +238,12 @@ fn prepare(
     let mic = wav(Kind::Mic, save_time, chosen.duration).map(|(path, _)| path);
     let game_sound = render::game_sound(loopback.as_ref().map(|(_, w)| *w));
     let loopback = loopback.map(|(path, _)| path);
+    let video_bytes = snapshots
+        .iter()
+        .filter_map(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len())
+        .sum();
+    let timeout = ffmpeg_cmd::step_timeout(video_bytes);
     Ok(Job {
         id: id.into(),
         ffmpeg: ffmpeg.into(),
@@ -202,6 +260,7 @@ fn prepare(
             codec: to.codec,
         },
         started,
+        timeout,
     })
 }
 
@@ -325,7 +384,7 @@ impl Job {
             }
             text
         });
-        let status = crate::winutil::wait_or_kill(&mut child, FFMPEG_TIMEOUT, Duration::from_millis(50));
+        let status = crate::winutil::wait_or_kill(&mut child, self.timeout, Duration::from_millis(50));
         let text = reader.join().unwrap_or_default();
         let ok = status.is_some_and(|s| s.success());
         if ok {
@@ -363,6 +422,35 @@ fn local_stamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Quitting waits for a running save, as long as the limit allows, and no longer than it
+    /// runs: the only test touching the save counter, so nothing else moves it meanwhile.
+    #[test]
+    fn quitting_waits_for_a_running_save_and_only_up_to_its_limit() {
+        assert!(wait_until_idle(Duration::ZERO), "no save running");
+        let save = Running::new(Duration::from_secs(400));
+        assert!(
+            budget() >= Duration::from_secs(400),
+            "the wait must outlast the longest save, steps included"
+        );
+        let start = Instant::now();
+        assert!(
+            !wait_until_idle(Duration::from_millis(200)),
+            "a running save was not waited for"
+        );
+        assert!(start.elapsed() >= Duration::from_millis(200));
+        let ends = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(save);
+        });
+        let start = Instant::now();
+        assert!(
+            wait_until_idle(Duration::from_secs(10)),
+            "the save ended but the wait went on"
+        );
+        assert!(start.elapsed() < Duration::from_secs(5));
+        ends.join().unwrap();
+    }
 
     const MP4: Clip = Clip {
         format: ClipFormat::Mp4,
@@ -626,6 +714,7 @@ mod tests {
             output,
             clip: MP4,
             started: Instant::now(),
+            timeout: ffmpeg_cmd::step_timeout(0),
         }
     }
 
@@ -662,8 +751,27 @@ mod tests {
         fake
     }
 
+    /// A big clip on a slow drive: each step had a fixed 30 s, so a mux still writing was killed
+    /// and the clip lost. The job's own time limit decides, and it comes from the clip's size.
+    #[test]
+    fn a_slow_mux_is_given_the_jobs_time_and_no_more() {
+        for (limit, saved) in [(Duration::from_secs(1), false), (Duration::from_secs(20), true)] {
+            let (mut job, output, dir) = job_with("ffmpeg-slowmux", true, false, MP4);
+            job.timeout = limit;
+            let outcome = job.run();
+            assert_eq!(outcome.is_ok(), saved, "limit {limit:?}: {outcome:?}");
+            assert_eq!(output.exists(), saved);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     /// A job over two segments' worth of work, with the sides asked for, run by a fake ffmpeg.
     fn run_with(fake: &str, loopback: bool, mic: bool, clip: Clip) -> (Outcome, PathBuf, PathBuf) {
+        let (job, output, dir) = job_with(fake, loopback, mic, clip);
+        (job.run(), output, dir)
+    }
+
+    fn job_with(fake: &str, loopback: bool, mic: bool, clip: Clip) -> (Job, PathBuf, PathBuf) {
         let dir = temp(fake);
         let wav = |side: &str| {
             let path = dir.join(format!("{side}_t.wav"));
@@ -688,8 +796,9 @@ mod tests {
             output: output.clone(),
             clip,
             started: Instant::now(),
+            timeout: ffmpeg_cmd::step_timeout(0),
         };
-        (job.run(), output, dir)
+        (job, output, dir)
     }
 
     fn leftovers(dir: &Path) -> Vec<String> {

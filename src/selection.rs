@@ -24,6 +24,8 @@ pub struct Segment {
 pub enum GiveUp {
     /// Not enough footage yet: the capture only just (re)started.
     TooSoon,
+    /// The capture dies at every start (`restart::down`): nothing to save until it runs.
+    CaptureDown,
     Error,
 }
 
