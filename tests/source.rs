@@ -286,6 +286,23 @@ fn the_folder_picker_opens_at_the_clip_folder() {
     );
 }
 
+/// The app quit with nothing on screen when its tray icon or its capture folder failed at launch
+/// (at sign-in, from Start with Windows): the recorder just was not running. Every launch
+/// failure that stops it says so, like a missing ffmpeg does.
+#[test]
+fn a_launch_that_stops_says_why() {
+    let main = code("src/bin/clip-recorder/main.rs", "//");
+    let launch = between(&main, "fn main()", "slint::run_event_loop_until_quit");
+    for failure in ["capture folder not created", "tray icon failed"] {
+        let at = launch.find(failure).unwrap_or_else(|| panic!("{failure:?} not found"));
+        let branch = &launch[at..at + launch[at..].find("return;").expect("no return")];
+        assert!(
+            branch.contains("error_box("),
+            "{failure:?} stops the app with nothing on screen"
+        );
+    }
+}
+
 /// The 30 s reprobe ran up to four ffmpeg probes (10 s timeout each) on the UI thread: tray,
 /// Settings and the hotkey froze up to 40 s after a GDI launch. The probe runs on a worker.
 #[test]

@@ -116,6 +116,9 @@ fn main() {
         Ok(capture) => capture,
         Err(e) => {
             log(&format!("capture folder not created: {e}"));
+            error_box(&format!(
+                "Clip Recorder could not create its capture folder in %TEMP%:\n{e}\n\nFree some disk space, then start it again."
+            ));
             return;
         }
     };
@@ -123,6 +126,9 @@ fn main() {
         Ok(tray) => tray,
         Err(e) => {
             log(&format!("tray icon failed: {e}"));
+            error_box(&format!(
+                "Clip Recorder could not add its icon to the taskbar:\n{e}\n\nStart it again once Windows has finished signing in."
+            ));
             return;
         }
     };
