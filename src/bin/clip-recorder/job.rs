@@ -70,11 +70,15 @@ pub fn contains(job: HANDLE, child: &std::process::Child) -> bool {
 pub fn spawn_outside(program: &str, args: &[&str]) -> std::io::Result<std::process::Child> {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW};
-    // LIMITS allows a breakaway asked for, never a silent one.
-    std::process::Command::new(program)
-        .args(args)
-        .creation_flags(CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW)
-        .spawn()
+    let start = |flags| {
+        std::process::Command::new(program)
+            .args(args)
+            .creation_flags(flags)
+            .spawn()
+    };
+    // LIMITS allows a breakaway asked for, never a silent one. A job around ours that forbids
+    // it (a launcher's) refuses the start: then start it inside rather than not at all.
+    start(CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW).or_else(|_| start(CREATE_NO_WINDOW))
 }
 
 #[cfg(test)]
