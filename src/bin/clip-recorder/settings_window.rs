@@ -8,6 +8,7 @@ use clip_recorder::settings::{device_at, device_choices, fps_choices, index_of};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 slint::slint! {
+    #[edition = "1.19"]
     import { Button, ComboBox, LineEdit, CheckBox, Palette } from "std-widgets.slint";
 
     global Ink {

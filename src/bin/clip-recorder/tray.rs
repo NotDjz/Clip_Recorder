@@ -50,11 +50,11 @@ impl Tray {
             &item(Action::Quit, "Quit"),
         ])
         .map_err(|e| e.to_string())?;
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
             if let Some(action) = action(event.id.as_ref()) {
                 let _ = slint::invoke_from_event_loop(move || handle(action));
             }
-        }));
+        })));
         // Resource 1 is the icon build.rs embeds; 16 px is the notification area's size at 100 %.
         let icon = Icon::from_resource(1, None).map_err(|e| e.to_string())?;
         let tray = TrayIconBuilder::new()
