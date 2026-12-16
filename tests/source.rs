@@ -286,6 +286,16 @@ fn the_folder_picker_opens_at_the_clip_folder() {
     );
 }
 
+/// "Check for updates" started the browser from inside our kill-on-close job: Brave joined it and
+/// died, every tab, when the app quit. What the app opens for the user starts out of the job.
+#[test]
+fn what_the_app_opens_starts_out_of_its_job() {
+    let main = code("src/bin/clip-recorder/main.rs", "//");
+    let open = between(&main, "fn open(", "\n}\n");
+    assert!(open.contains("job::spawn_outside("), "open() starts inside the job");
+    assert!(!main.contains("ShellExecuteW"), "ShellExecute starts inside the job");
+}
+
 /// Quitting (or Windows ending the session, which leaves through the same teardown) during a
 /// save deleted its snapshots and killed its ffmpeg with our job: an empty clip stayed behind.
 /// The teardown waits for the running saves before the capture's folder goes.

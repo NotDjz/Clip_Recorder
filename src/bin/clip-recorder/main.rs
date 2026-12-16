@@ -497,24 +497,12 @@ fn on_saved(outcome: save::Outcome) {
     with_app(|app| tell(app, feedback(SaveEvent::Ended(outcome))));
 }
 
-/// Opens a folder in Explorer or a page in the browser. A failure (no handler for https, for
-/// one) shows nothing on screen, so it is logged.
+/// Opens a folder in Explorer or a page in the browser, through explorer.exe started out of our
+/// job: ShellExecute from inside it put the browser in the job, killed with the app. Explorer
+/// reports no failure for a target it cannot open; one that does not start is logged.
 fn open(target: &str) {
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let result = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            wide("open").as_ptr(),
-            wide(target).as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    // ShellExecuteW reports success with a value above 32.
-    if result as isize <= 32 {
-        log(&format!("could not open {target} (ShellExecute {})", result as isize));
+    if let Err(e) = job::spawn_outside("explorer.exe", &[target]) {
+        log(&format!("could not open {target}: {e}"));
     }
 }
 
