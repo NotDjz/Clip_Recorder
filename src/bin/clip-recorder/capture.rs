@@ -36,7 +36,7 @@ pub fn ffmpeg_path() -> PathBuf {
 /// Whether ffmpeg really encodes one frame from `input` with the capture's own NVENC settings.
 /// Listing an encoder or ddagrab only says they were compiled in: without an NVIDIA GPU both are
 /// listed and fail, and the capture died and restarted every two seconds (seen in Windows Sandbox).
-fn works(ffmpeg: &Path, input: &[String], codec: Codec) -> bool {
+fn works(ffmpeg: &Path, input: &[String], codec: Codec) -> Result<(), String> {
     let child = Command::new(ffmpeg)
         .args(["-hide_banner", "-loglevel", "error"])
         .args(input)
@@ -46,11 +46,29 @@ fn works(ffmpeg: &Path, input: &[String], codec: Codec) -> bool {
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn();
-    let Ok(mut child) = child else { return false };
-    crate::winutil::wait_or_kill(&mut child, Duration::from_secs(10), Duration::from_millis(20))
-        .is_some_and(|s| s.success())
+    let mut child = child.map_err(|e| format!("did not start: {e}"))?;
+    // Read aside: a full pipe would stall the probe until its timeout.
+    let mut stderr = child.stderr.take();
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(s) = stderr.as_mut() {
+            let _ = std::io::Read::read_to_string(s, &mut text);
+        }
+        text
+    });
+    let status = crate::winutil::wait_or_kill(&mut child, Duration::from_secs(10), Duration::from_millis(20));
+    let said = reader.join().unwrap_or_default();
+    match status {
+        Some(s) if s.success() => Ok(()),
+        Some(s) => Err(said
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .map_or_else(|| s.to_string(), str::to_owned)),
+        None => Err("timed out".into()),
+    }
 }
 
 /// DXGI straight into the best NVENC codec that takes its frames (HEVC, else H.264 on a GTX 9 or
@@ -58,15 +76,17 @@ fn works(ffmpeg: &Path, input: &[String], codec: Codec) -> bool {
 /// frames, which x264 cannot read, so without NVENC the capture goes through GDI (an AMD or Intel
 /// GPU today).
 fn pipeline(ffmpeg: &Path) -> (Encoder, Grabber) {
-    let best = |input: &[String]| {
-        [Codec::Hevc, Codec::H264]
-            .into_iter()
-            .find(|&c| works(ffmpeg, input, c))
+    let best = |input: &[String], from: &str| {
+        [Codec::Hevc, Codec::H264].into_iter().find(|&c| {
+            works(ffmpeg, input, c)
+                .inspect_err(|why| log(&format!("probe: {c:?} from {from} failed: {why}")))
+                .is_ok()
+        })
     };
     // The capture's own ddagrab input: on the NVIDIA adapter, named explicitly.
-    let dda = best(&ffmpeg_cmd::ddagrab_input(30, 0));
+    let dda = best(&ffmpeg_cmd::ddagrab_input(30, 0), "ddagrab");
     let bgra = ["-f", "lavfi", "-i", "color=c=black:s=256x256:d=1,format=bgra"].map(String::from);
-    ffmpeg_cmd::choose(dda, dda.or_else(|| best(&bgra)))
+    ffmpeg_cmd::choose(dda, dda.or_else(|| best(&bgra, "BGRA")))
 }
 
 /// One running ffmpeg with its own capture clock: a reader left over from a replaced process
@@ -376,7 +396,10 @@ fn read_clock(
         }
         let mut words = last_words.lock().unwrap_or_else(|e| e.into_inner());
         if words.len() == LAST_WORDS {
-            words.pop_front();
+            // ddagrab's last line names its HRESULT, why the capture died: it stays.
+            let kept = words.iter().rposition(|w| w.contains("ddagrab"));
+            let oldest = (0..words.len()).find(|&i| Some(i) != kept).unwrap_or(0);
+            words.remove(oldest);
         }
         words.push_back(text);
     }
@@ -533,6 +556,45 @@ mod tests {
         capture.stop();
         assert!(!capture.has_died(), "a stopped capture is not a dead one");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A failed probe says why: its stderr was thrown away, so an NVENC that failed (an old
+    /// driver, every session taken) dropped the capture to x264 + GDI with no reason in the log.
+    #[test]
+    fn a_failed_probe_says_why() {
+        let root = root();
+        std::fs::create_dir_all(&root).unwrap();
+        let fake = crate::save::tests::fake_ffmpeg(&root, "ffmpeg-failprobe");
+        let input = ["-f", "lavfi", "-i", "testsrc"].map(String::from);
+        let reason = works(&fake, &input, Codec::Hevc).expect_err("a failing probe passed");
+        assert!(reason.contains("OpenEncodeSessionEx failed"), "{reason:?}");
+        let gone = root.join("no-such-ffmpeg.exe");
+        assert!(works(&gone, &input, Codec::Hevc).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A capture's death keeps the line saying why ddagrab stopped (its HRESULT), however many
+    /// lines ffmpeg prints after it: since -filter_complex it fell out of the last six.
+    #[test]
+    fn the_last_words_keep_the_ddagrab_error() {
+        let (read, write) = stderr_pipe().unwrap();
+        let writer = std::thread::spawn(move || {
+            let mut out = std::fs::File::from(write);
+            writeln!(out, "[Parsed_ddagrab_0 @ 0000] AcquireNextFrame failed: 887a0026").unwrap();
+            for i in 0..8 {
+                writeln!(out, "Error {i}").unwrap();
+            }
+        });
+        let words = Arc::new(Mutex::new(VecDeque::new()));
+        read_clock(read, ClockLine::Filter, Arc::new(Mutex::new(None)), Arc::clone(&words));
+        writer.join().unwrap();
+        let words: Vec<String> = words.lock().unwrap().iter().cloned().collect();
+        assert_eq!(words.len(), LAST_WORDS);
+        assert!(
+            words[0].contains("887a0026"),
+            "the ddagrab error was pushed out: {words:?}"
+        );
+        assert_eq!(words[LAST_WORDS - 1], "Error 7");
     }
 
     /// stderr is drained to its end: the capture clock comes from -debug_ts capture lines, and

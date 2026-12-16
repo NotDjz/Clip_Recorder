@@ -420,7 +420,7 @@ fn local_stamp() -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Quitting waits for a running save, as long as the limit allows, and no longer than it
@@ -731,7 +731,7 @@ mod tests {
     }
 
     /// examples/fake_ffmpeg.exe, copied into `dir` under `name` (its name picks its behaviour).
-    fn fake_ffmpeg(dir: &Path, name: &str) -> PathBuf {
+    pub(crate) fn fake_ffmpeg(dir: &Path, name: &str) -> PathBuf {
         // Built under target/<profile>/examples with a hash in its name.
         let exe = std::env::current_exe().unwrap();
         let examples = exe.parent().unwrap().parent().unwrap().join("examples");
