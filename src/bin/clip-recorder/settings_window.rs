@@ -434,7 +434,14 @@ pub fn read(w: &SettingsWindow, config: &Config, shown: &[ShownScreen]) -> Confi
     let default = crate::folders::clips("").display().to_string();
     Config {
         monitor: picked_screen(w.get_monitor().max(0) as usize, config, shown),
-        fps: number(w.get_fps_options(), w.get_fps(), config.fps),
+        fps: clip_recorder::settings::fps_read(
+            &w.get_fps_options()
+                .iter()
+                .filter_map(|s| s.parse().ok())
+                .collect::<Vec<u32>>(),
+            w.get_fps().max(0) as usize,
+            config.fps,
+        ),
         buffer_seconds: number(w.get_buffer_options(), w.get_buffer(), config.buffer_seconds),
         output_folder: if folder == default || folder.is_empty() {
             String::new()
@@ -571,11 +578,15 @@ mod tests {
 
     /// The testing platform is set once per thread: call this once per test.
     fn window(config: &Config) -> SettingsWindow {
+        window_on(config, Grabber::Ddagrab)
+    }
+
+    fn window_on(config: &Config, grabber: Grabber) -> SettingsWindow {
         let w = SettingsWindow::new().unwrap();
         // The second screen is on an adapter ddagrab cannot reach.
         let hw = Hardware {
             encoder: Encoder::Nvenc(clip_recorder::ffmpeg_cmd::Codec::Hevc),
-            grabber: Grabber::Ddagrab,
+            grabber,
         };
         let devices = (
             vec!["Speakers (Realtek)".into(), "Headphones (USB)".into()],
@@ -667,6 +678,21 @@ mod tests {
             (new.monitor, new.fps, new.loopback_device.as_str()),
             (MonitorChoice::Device(r"\\.\DISPLAY2".into()), 120, "Headphones (USB)")
         );
+    }
+
+    /// Launched on GDI (a driver not ready at sign-in), Settings offers 30/60 only: a 240 config
+    /// showed as 60, and a Save made for anything else wrote 60 down for good.
+    #[test]
+    fn a_save_on_gdi_keeps_an_fps_the_picker_could_not_show() {
+        i_slint_backend_testing::init_no_event_loop();
+        let config = Config {
+            fps: 240,
+            ..Config::default()
+        };
+        let w = window_on(&config, Grabber::Gdigrab);
+        assert_eq!(read(&w, &config, &shown()).fps, 240, "a Save for something else");
+        w.set_fps(0);
+        assert_eq!(read(&w, &config, &shown()).fps, 30, "a frame rate picked is saved");
     }
 
     /// A screen ddagrab cannot reach goes through GDI at 60 fps at most: Settings says so for the
