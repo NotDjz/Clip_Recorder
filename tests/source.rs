@@ -286,6 +286,20 @@ fn the_folder_picker_opens_at_the_clip_folder() {
     );
 }
 
+/// Quitting (or Windows ending the session, which leaves through the same teardown) during a
+/// save deleted its snapshots and killed its ffmpeg with our job: an empty clip stayed behind.
+/// The teardown waits for the running saves before the capture's folder goes.
+#[test]
+fn the_teardown_waits_for_running_saves_before_the_cleanup() {
+    let main = code("src/bin/clip-recorder/main.rs", "//");
+    let teardown = between(&main, "run_event_loop_until_quit", "Clip Recorder exiting");
+    let wait = teardown
+        .find("save::wait_until_idle(")
+        .expect("the teardown does not wait for saves");
+    let cleanup = teardown.find("capture.cleanup()").expect("no cleanup in the teardown");
+    assert!(wait < cleanup, "the capture's folder goes before the saves end");
+}
+
 /// League of Legends turns registered hotkeys off in game: a low-level keyboard hook catches the
 /// press. That hook sees every key the user types, so it must stay a matcher, never a keylogger:
 /// nothing in it logs, formats or keeps a key.

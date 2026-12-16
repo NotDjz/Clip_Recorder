@@ -164,6 +164,13 @@ fn main() {
     // Torn down here, in order, rather than by thread-local destructors at process exit.
     if let Some(mut app) = APP.with(|app| app.borrow_mut().take()) {
         app.audio.stop();
+        // A save still running needs its snapshots, and its ffmpeg dies with our job.
+        if save::running() > 0 {
+            log(&format!("waiting for {} running save(s)", save::running()));
+            if !save::wait_until_idle(Duration::from_secs(60)) {
+                log("gave up waiting for the running saves");
+            }
+        }
         app.capture.cleanup();
         drop(app);
     }

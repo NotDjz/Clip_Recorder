@@ -40,6 +40,43 @@ pub struct Destination<'a> {
     pub codec: Codec,
 }
 
+/// Saves whose worker still runs: quitting waits for them, or the teardown deleted their files
+/// and the job killed their ffmpeg, leaving an empty clip in the folder.
+static RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Counts one running save for as long as it lives, a panicking worker included.
+struct Running;
+
+impl Running {
+    fn new() -> Running {
+        RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Running
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// How many saves run now.
+pub fn running() -> usize {
+    RUNNING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Waits for the running saves to end, up to `limit`. False if some still run.
+pub fn wait_until_idle(limit: Duration) -> bool {
+    let start = Instant::now();
+    while running() > 0 {
+        if start.elapsed() >= limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
 /// Starts a save. `done` runs on the UI thread once, whatever happens.
 pub fn start(capture: &Capture, audio: &Audio, ffmpeg: &Path, clip_seconds: u32, to: &Destination, done: fn(Outcome)) {
     let save_time = clock::now();
@@ -62,7 +99,10 @@ pub fn start(capture: &Capture, audio: &Audio, ffmpeg: &Path, clip_seconds: u32,
     };
     match prepare(&source, &mut wav, ffmpeg, clip_seconds, to, save_time, &id) {
         Ok(job) => {
+            // Counted before the worker exists: a quit right after the press still waits.
+            let running = Running::new();
             std::thread::spawn(move || {
+                let _running = running;
                 let outcome = job.run();
                 let _ = slint::invoke_from_event_loop(move || done(outcome));
             });
@@ -363,6 +403,31 @@ fn local_stamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Quitting waits for a running save, as long as the limit allows, and no longer than it
+    /// runs: the only test touching the save counter, so nothing else moves it meanwhile.
+    #[test]
+    fn quitting_waits_for_a_running_save_and_only_up_to_its_limit() {
+        assert!(wait_until_idle(Duration::ZERO), "no save running");
+        let save = Running::new();
+        let start = Instant::now();
+        assert!(
+            !wait_until_idle(Duration::from_millis(200)),
+            "a running save was not waited for"
+        );
+        assert!(start.elapsed() >= Duration::from_millis(200));
+        let ends = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(save);
+        });
+        let start = Instant::now();
+        assert!(
+            wait_until_idle(Duration::from_secs(10)),
+            "the save ended but the wait went on"
+        );
+        assert!(start.elapsed() < Duration::from_secs(5));
+        ends.join().unwrap();
+    }
 
     const MP4: Clip = Clip {
         format: ClipFormat::Mp4,
