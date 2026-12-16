@@ -109,3 +109,4 @@ machine, CI included.
 | R98 | A failed pipeline probe threw ffmpeg's stderr away: an NVENC that failed (a driver under 570, every session taken) dropped the capture to x264 + GDI with no reason in the log | `a_failed_probe_says_why` |
 | R99 | The line naming ddagrab's HRESULT, why a capture died, fell out of the last six stderr lines kept (1,662 deaths in the user's log gave no cause) | `the_last_words_keep_the_ddagrab_error` |
 | R100 | The keyboard hook was installed once: if Windows dropped it (a callback once late past LowLevelHooksTimeout), the hotkey stayed dead in League of Legends until a restart | `the_keyboard_hook_is_put_back_while_the_thread_runs` |
+| R101 | The 30 s reprobe ran up to four ffmpeg probes (10 s timeout each) on the UI thread: after a GDI launch the tray, Settings and the hotkey froze up to 40 s | `the_reprobe_never_runs_on_the_ui_thread`, `a_later_probe_is_taken_only_when_better` |

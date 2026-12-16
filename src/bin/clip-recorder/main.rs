@@ -129,12 +129,21 @@ fn main() {
     let mut audio = audio::Audio::new(&config.loopback_device, &config.mic_device);
     audio.start();
     let hotkey = register_hotkey(&config.hotkey, &tray);
-    // At sign-in the GPU driver or DXGI may not be ready for the launch probe.
+    // At sign-in the GPU driver or DXGI may not be ready for the launch probe. Probing takes up
+    // to 40 s of ffmpeg runs: on the UI thread it froze the tray, Settings and the hotkey.
     slint::Timer::single_shot(Duration::from_secs(30), || {
-        with_app(|app| {
-            if app.capture.reprobe() {
-                app.start_capture(true);
-            }
+        let Some(ffmpeg) = with_app(|app| app.capture.reprobe_with()).flatten() else {
+            return;
+        };
+        std::thread::spawn(move || {
+            let found = capture::pipeline(&ffmpeg);
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(|app| {
+                    if app.capture.adopt(found) {
+                        app.start_capture(true);
+                    }
+                });
+            });
         });
     });
     let health = slint::Timer::default();

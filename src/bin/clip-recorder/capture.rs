@@ -75,7 +75,7 @@ fn works(ffmpeg: &Path, input: &[String], codec: Codec) -> Result<(), String> {
 /// 10), else GDI into the best one that takes BGRA (gdigrab's frames). ddagrab hands over GPU
 /// frames, which x264 cannot read, so without NVENC the capture goes through GDI (an AMD or Intel
 /// GPU today).
-fn pipeline(ffmpeg: &Path) -> (Encoder, Grabber) {
+pub fn pipeline(ffmpeg: &Path) -> (Encoder, Grabber) {
     let best = |input: &[String], from: &str| {
         [Codec::Hevc, Codec::H264].into_iter().find(|&c| {
             works(ffmpeg, input, c)
@@ -146,20 +146,23 @@ impl Capture {
         })
     }
 
-    /// Probes again when launch settled for less than DXGI + NVENC: at sign-in the driver or
-    /// DXGI may not be ready yet, and one failed probe must not leave the whole session on GDI.
-    /// True when the pipeline improved (the caller restarts the video).
-    pub fn reprobe(&mut self) -> bool {
-        if self.grabber == Grabber::Ddagrab {
-            return false;
-        }
-        let (encoder, grabber) = pipeline(&self.ffmpeg);
-        let better = ffmpeg_cmd::better((self.encoder, self.grabber), (encoder, grabber));
+    /// The ffmpeg to probe with again when launch settled for less than DXGI + NVENC: at sign-in
+    /// the driver or DXGI may not be ready yet, and one failed probe must not leave the whole
+    /// session on GDI. The probe itself (`pipeline`, up to 40 s) runs off the UI thread.
+    pub fn reprobe_with(&self) -> Option<PathBuf> {
+        (self.grabber != Grabber::Ddagrab).then(|| self.ffmpeg.clone())
+    }
+
+    /// Takes a later probe's pipeline when it is better. True when it changed (the caller
+    /// restarts the video).
+    pub fn adopt(&mut self, found: (Encoder, Grabber)) -> bool {
+        let better = ffmpeg_cmd::better((self.encoder, self.grabber), found);
         if better {
             log(&format!(
-                "capture: pipeline now encoder={encoder:?} grabber={grabber:?}"
+                "capture: pipeline now encoder={:?} grabber={:?}",
+                found.0, found.1
             ));
-            (self.encoder, self.grabber) = (encoder, grabber);
+            (self.encoder, self.grabber) = found;
         }
         better
     }
@@ -555,6 +558,28 @@ mod tests {
         assert!(capture.has_died());
         capture.stop();
         assert!(!capture.has_died(), "a stopped capture is not a dead one");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A later probe is taken only when it is better, and only a GDI launch probes again.
+    #[test]
+    fn a_later_probe_is_taken_only_when_better() {
+        let root = root();
+        let mut capture = Capture::new_in(&root, fake_ffmpeg()).unwrap();
+        assert_eq!(
+            (capture.encoder(), capture.grabber()),
+            (Encoder::X264, Grabber::Gdigrab)
+        );
+        assert!(capture.reprobe_with().is_some(), "a GDI launch probes again");
+        assert!(
+            !capture.adopt((Encoder::X264, Grabber::Gdigrab)),
+            "the same is no change"
+        );
+        assert!(capture.adopt((Encoder::Nvenc(Codec::Hevc), Grabber::Ddagrab)));
+        assert_eq!(capture.grabber(), Grabber::Ddagrab);
+        assert!(capture.reprobe_with().is_none(), "on DXGI there is nothing better");
+        assert!(!capture.adopt((Encoder::X264, Grabber::Gdigrab)), "never a step down");
+        assert_eq!(capture.grabber(), Grabber::Ddagrab);
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -286,6 +286,25 @@ fn the_folder_picker_opens_at_the_clip_folder() {
     );
 }
 
+/// The 30 s reprobe ran up to four ffmpeg probes (10 s timeout each) on the UI thread: tray,
+/// Settings and the hotkey froze up to 40 s after a GDI launch. The probe runs on a worker.
+#[test]
+fn the_reprobe_never_runs_on_the_ui_thread() {
+    let main = code("src/bin/clip-recorder/main.rs", "//");
+    let timer = between(&main, "Timer::single_shot(Duration::from_secs(30)", "Timer::default()");
+    let spawn = timer
+        .find("std::thread::spawn")
+        .expect("the reprobe runs on the UI thread");
+    let probe = timer.find("pipeline(").expect("the reprobe does not probe");
+    assert!(spawn < probe, "the probe runs before the worker starts");
+    let capture = code("src/bin/clip-recorder/capture.rs", "//");
+    assert_eq!(
+        capture.matches("pipeline(&").count(),
+        1,
+        "a probe left in capture.rs besides the launch one"
+    );
+}
+
 /// Windows silently removes a low-level hook whose callback once runs past LowLevelHooksTimeout:
 /// installed once, the hotkey would stay dead in League of Legends (where RegisterHotKey is off)
 /// until a restart. The thread puts it back every minute, and at once when a WM_HOTKEY arrives
