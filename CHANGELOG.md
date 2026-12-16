@@ -2,6 +2,42 @@
 
 Every release of Clip Recorder, newest first. Sections are generated from the commit history by git-cliff.
 
+## [2.2.3] - 2026-12-16
+
+### Fixes
+
+- Back off a capture that keeps dying, and say so
+- Never quit in the middle of a save
+- Give each save step time in proportion to the clip
+- Open pages and folders out of the app's job
+- Wait for a running save as long as it may run, at the session's end too
+- Open folders through the shell and pages out of the job, inside it if forbidden
+- Read a config.json with a BOM or whole float numbers
+- A relative clip folder means the default one
+- Say why a probe failed and why the capture died
+- Put the keyboard hook back every minute and after a press it missed
+- Run the 30 s reprobe off the UI thread
+- A Save in Settings on GDI keeps a 120/240 fps it could not show
+- Say a clip was not saved because its folder is not writable
+- A launch that stops says why on screen
+- Free the Settings icons it replaces, log a banner capture can see
+- Keep a frame rate picked on purpose on GDI, and a probe's non-UTF-8 reason
+
+### Documentation
+
+- Point the download page at v2.2.2
+
+### Tests
+
+- Really have the app open during the MSI upgrade and uninstall
+- Cover is_down and a long-lived death, keep main.rs glue out of mutants
+- The minute-timer rehook's message test is out of mutants
+
+### CI and build
+
+- Bump serde_json to 1.0.157 for RUSTSEC-2026-0649/0650/0659
+- Tray-icon 0.28 and Slint 1.19.1 for the idle wakeups
+
 ## [2.2.2] - 2026-11-27
 
 ### Fixes
