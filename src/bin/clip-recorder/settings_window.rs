@@ -539,7 +539,11 @@ pub fn adopt(w: &SettingsWindow) -> Option<windows_sys::Win32::Foundation::HWND>
                 LR_DEFAULTCOLOR,
             );
             if !icon.is_null() {
-                SendMessageW(hwnd, WM_SETICON, which as usize, icon as isize);
+                // The icon it replaces is ours, from the last adopt: one leaked per open otherwise.
+                let old = SendMessageW(hwnd, WM_SETICON, which as usize, icon as isize);
+                if old != 0 {
+                    DestroyIcon(old as _);
+                }
             }
         }
     }

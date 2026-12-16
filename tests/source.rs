@@ -286,6 +286,30 @@ fn the_folder_picker_opens_at_the_clip_folder() {
     );
 }
 
+/// WDA_EXCLUDEFROMCAPTURE needs Windows 10 2004; where the call fails the banner is burnt into
+/// every clip and nothing says so.
+#[test]
+fn a_banner_that_capture_can_see_is_logged() {
+    let banner = code("src/bin/clip-recorder/banner.rs", "//");
+    let new = between(&banner, "pub fn new()", "\n    }\n");
+    assert!(
+        new.contains("SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) == 0"),
+        "the affinity's result is ignored"
+    );
+}
+
+/// adopt() runs on every Settings open and every Browse: each LoadImageW without LR_SHARED is
+/// a new HICON, and the one WM_SETICON replaces must be destroyed, or every open leaks two.
+#[test]
+fn the_settings_icons_are_not_leaked() {
+    let settings = code("src/bin/clip-recorder/settings_window.rs", "//");
+    let adopt = between(&settings, "pub fn adopt(", "\n}\n");
+    assert!(
+        adopt.contains("DestroyIcon"),
+        "two HICONs leak per Settings open and per Browse"
+    );
+}
+
 /// The app quit with nothing on screen when its tray icon or its capture folder failed at launch
 /// (at sign-in, from Start with Windows): the recorder just was not running. Every launch
 /// failure that stops it says so, like a missing ffmpeg does.
