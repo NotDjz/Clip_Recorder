@@ -19,8 +19,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const FFMPEG_TIMEOUT: Duration = Duration::from_secs(30);
-
 /// A clip that came out: its length, and whether it carries the game sound (a dead or silent
 /// loopback once downgraded 7 saves in 15 to mic only, each announced as a normal save).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -139,6 +137,8 @@ struct Job {
     output: PathBuf,
     clip: Clip,
     started: Instant,
+    /// How long each ffmpeg step may run: in proportion to the clip (`step_timeout`).
+    timeout: Duration,
 }
 
 fn prepare(
@@ -226,6 +226,12 @@ fn prepare(
     let mic = wav(Kind::Mic, save_time, chosen.duration).map(|(path, _)| path);
     let game_sound = render::game_sound(loopback.as_ref().map(|(_, w)| *w));
     let loopback = loopback.map(|(path, _)| path);
+    let video_bytes = snapshots
+        .iter()
+        .filter_map(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len())
+        .sum();
+    let timeout = ffmpeg_cmd::step_timeout(video_bytes);
     Ok(Job {
         id: id.into(),
         ffmpeg: ffmpeg.into(),
@@ -242,6 +248,7 @@ fn prepare(
             codec: to.codec,
         },
         started,
+        timeout,
     })
 }
 
@@ -365,7 +372,7 @@ impl Job {
             }
             text
         });
-        let status = crate::winutil::wait_or_kill(&mut child, FFMPEG_TIMEOUT, Duration::from_millis(50));
+        let status = crate::winutil::wait_or_kill(&mut child, self.timeout, Duration::from_millis(50));
         let text = reader.join().unwrap_or_default();
         let ok = status.is_some_and(|s| s.success());
         if ok {
@@ -691,6 +698,7 @@ mod tests {
             output,
             clip: MP4,
             started: Instant::now(),
+            timeout: ffmpeg_cmd::step_timeout(0),
         }
     }
 
@@ -727,8 +735,27 @@ mod tests {
         fake
     }
 
+    /// A big clip on a slow drive: each step had a fixed 30 s, so a mux still writing was killed
+    /// and the clip lost. The job's own time limit decides, and it comes from the clip's size.
+    #[test]
+    fn a_slow_mux_is_given_the_jobs_time_and_no_more() {
+        for (limit, saved) in [(Duration::from_secs(1), false), (Duration::from_secs(20), true)] {
+            let (mut job, output, dir) = job_with("ffmpeg-slowmux", true, false, MP4);
+            job.timeout = limit;
+            let outcome = job.run();
+            assert_eq!(outcome.is_ok(), saved, "limit {limit:?}: {outcome:?}");
+            assert_eq!(output.exists(), saved);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     /// A job over two segments' worth of work, with the sides asked for, run by a fake ffmpeg.
     fn run_with(fake: &str, loopback: bool, mic: bool, clip: Clip) -> (Outcome, PathBuf, PathBuf) {
+        let (job, output, dir) = job_with(fake, loopback, mic, clip);
+        (job.run(), output, dir)
+    }
+
+    fn job_with(fake: &str, loopback: bool, mic: bool, clip: Clip) -> (Job, PathBuf, PathBuf) {
         let dir = temp(fake);
         let wav = |side: &str| {
             let path = dir.join(format!("{side}_t.wav"));
@@ -753,8 +780,9 @@ mod tests {
             output: output.clone(),
             clip,
             started: Instant::now(),
+            timeout: ffmpeg_cmd::step_timeout(0),
         };
-        (job.run(), output, dir)
+        (job, output, dir)
     }
 
     fn leftovers(dir: &Path) -> Vec<String> {
