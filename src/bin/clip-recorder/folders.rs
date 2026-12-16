@@ -19,12 +19,14 @@ pub fn videos() -> PathBuf {
     PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Videos")
 }
 
-/// Where clips go: the configured folder, else Videos\ClipRecorder.
+/// Where clips go: the configured folder, else Videos\ClipRecorder. A relative one typed in
+/// Settings would resolve against the working directory (Program Files): the default instead.
 pub fn clips(configured: &str) -> PathBuf {
-    if configured.trim().is_empty() {
-        videos().join("ClipRecorder")
+    let folder = PathBuf::from(configured.trim());
+    if folder.is_absolute() {
+        folder
     } else {
-        PathBuf::from(configured.trim())
+        videos().join("ClipRecorder")
     }
 }
 
@@ -111,6 +113,20 @@ mod tests {
     #[test]
     fn a_pasted_folder_is_used_without_its_spaces() {
         assert_eq!(clips("  D:/Clips \t"), PathBuf::from("D:/Clips"));
+    }
+
+    /// Settings' folder is a text field: "Clips" or "D:Clips" typed there resolved against the
+    /// app's working directory (System32 from the Run key, Program Files from the shortcut).
+    #[test]
+    fn a_typed_relative_folder_never_resolves_against_the_working_directory() {
+        for typed in ["Clips", r"D:Clips", r"\Clips"] {
+            assert!(clips(typed).is_absolute(), "{typed:?} -> {:?}", clips(typed));
+        }
+        assert_eq!(
+            clips(r"D:\Clips"),
+            PathBuf::from(r"D:\Clips"),
+            "an absolute folder is kept"
+        );
     }
 
     #[test]

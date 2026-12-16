@@ -286,6 +286,86 @@ fn the_folder_picker_opens_at_the_clip_folder() {
     );
 }
 
+/// WDA_EXCLUDEFROMCAPTURE needs Windows 10 2004; where the call fails the banner is burnt into
+/// every clip and nothing says so.
+#[test]
+fn a_banner_that_capture_can_see_is_logged() {
+    let banner = code("src/bin/clip-recorder/banner.rs", "//");
+    let new = between(&banner, "pub fn new()", "\n    }\n");
+    assert!(
+        new.contains("SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) == 0"),
+        "the affinity's result is ignored"
+    );
+}
+
+/// adopt() runs on every Settings open and every Browse: each LoadImageW without LR_SHARED is
+/// a new HICON, and the one WM_SETICON replaces must be destroyed, or every open leaks two.
+#[test]
+fn the_settings_icons_are_not_leaked() {
+    let settings = code("src/bin/clip-recorder/settings_window.rs", "//");
+    let adopt = between(&settings, "pub fn adopt(", "\n}\n");
+    assert!(
+        adopt.contains("DestroyIcon"),
+        "two HICONs leak per Settings open and per Browse"
+    );
+}
+
+/// The app quit with nothing on screen when its tray icon or its capture folder failed at launch
+/// (at sign-in, from Start with Windows): the recorder just was not running. Every launch
+/// failure that stops it says so, like a missing ffmpeg does.
+#[test]
+fn a_launch_that_stops_says_why() {
+    let main = code("src/bin/clip-recorder/main.rs", "//");
+    let launch = between(&main, "fn main()", "slint::run_event_loop_until_quit");
+    for failure in ["capture folder not created", "tray icon failed"] {
+        let at = launch.find(failure).unwrap_or_else(|| panic!("{failure:?} not found"));
+        let branch = &launch[at..at + launch[at..].find("return;").expect("no return")];
+        assert!(
+            branch.contains("error_box("),
+            "{failure:?} stops the app with nothing on screen"
+        );
+    }
+}
+
+/// The 30 s reprobe ran up to four ffmpeg probes (10 s timeout each) on the UI thread: tray,
+/// Settings and the hotkey froze up to 40 s after a GDI launch. The probe runs on a worker.
+#[test]
+fn the_reprobe_never_runs_on_the_ui_thread() {
+    let main = code("src/bin/clip-recorder/main.rs", "//");
+    let timer = between(&main, "Timer::single_shot(Duration::from_secs(30)", "Timer::default()");
+    let spawn = timer
+        .find("std::thread::spawn")
+        .expect("the reprobe runs on the UI thread");
+    let probe = timer.find("pipeline(").expect("the reprobe does not probe");
+    assert!(spawn < probe, "the probe runs before the worker starts");
+    let capture = code("src/bin/clip-recorder/capture.rs", "//");
+    assert_eq!(
+        capture.matches("pipeline(&").count(),
+        1,
+        "a probe left in capture.rs besides the launch one"
+    );
+}
+
+/// Windows silently removes a low-level hook whose callback once runs past LowLevelHooksTimeout:
+/// installed once, the hotkey would stay dead in League of Legends (where RegisterHotKey is off)
+/// until a restart. The thread puts it back every minute, and at once when a WM_HOTKEY arrives
+/// (a live hook eats the press, so that message says the hook is gone).
+#[test]
+fn the_keyboard_hook_is_put_back_while_the_thread_runs() {
+    let thread = code("src/bin/clip-recorder/hotkey_thread.rs", "//");
+    let pump = between(&thread, "while GetMessageW", "UnhookWindowsHookEx(hook)");
+    let press = between(pump, "if is_press(", "}");
+    assert!(
+        press.contains("rehook("),
+        "a press RegisterHotKey caught leaves the hook gone"
+    );
+    assert!(
+        pump.contains("WM_TIMER") && pump.matches("rehook(").count() >= 2,
+        "never put back on a timer"
+    );
+    assert!(thread.contains("SetTimer("), "no timer to put the hook back");
+}
+
 /// "Check for updates" started the browser from inside our kill-on-close job: Brave joined it and
 /// died, every tab, when the app quit. What the app opens for the user starts out of the job.
 #[test]

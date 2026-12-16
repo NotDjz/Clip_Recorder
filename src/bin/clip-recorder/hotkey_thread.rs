@@ -16,8 +16,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG, PostThreadMessageW, SetWindowsHookExW,
-    UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_HOTKEY, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN,
+    CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG, PostThreadMessageW, SetTimer,
+    SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_HOTKEY, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN, WM_TIMER,
 };
 
 const ID: i32 = 1;
@@ -71,7 +71,7 @@ fn modifiers(held: impl Fn(u16) -> bool) -> u32 {
 /// it: the hotkey then works only where games leave registered hotkeys on, as before.
 unsafe fn install_hook(hotkey: Hotkey, on_press: fn()) -> HHOOK {
     HOOK.set(Some((Watch::new(hotkey), on_press)));
-    let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), GetModuleHandleW(std::ptr::null()), 0) };
+    let hook = unsafe { hook_keyboard() };
     if hook.is_null() {
         let e = unsafe { GetLastError() };
         crate::logging::log(&format!(
@@ -80,6 +80,25 @@ unsafe fn install_hook(hotkey: Hotkey, on_press: fn()) -> HHOOK {
     }
     hook
 }
+
+unsafe fn hook_keyboard() -> HHOOK {
+    unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), GetModuleHandleW(std::ptr::null()), 0) }
+}
+
+/// Windows drops a low-level hook silently (a callback once late past LowLevelHooksTimeout):
+/// a new one goes in, then the old one out, so no key falls between them. One thread runs
+/// both, so none is seen twice. On failure the old one stays.
+unsafe fn rehook(old: HHOOK) -> HHOOK {
+    let new = unsafe { hook_keyboard() };
+    if new.is_null() {
+        return old;
+    }
+    unsafe { UnhookWindowsHookEx(old) };
+    new
+}
+
+/// How often the keyboard hook is put back, in case Windows dropped it.
+const REHOOK_MS: u32 = 60_000;
 
 /// Whether a message on the hotkey thread is a press of our hotkey.
 fn is_press(message: u32, wparam: usize) -> bool {
@@ -111,11 +130,16 @@ pub fn register(hotkey: Hotkey, on_press: fn()) -> Result<HotkeyThread, u32> {
         if !ok {
             return;
         }
-        let hook = install_hook(hotkey, on_press);
+        let mut hook = install_hook(hotkey, on_press);
+        SetTimer(std::ptr::null_mut(), 0, REHOOK_MS, None);
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             if is_press(msg.message, msg.wParam) {
                 let _ = slint::invoke_from_event_loop(on_press);
+                // A live hook eats the press: this one got through, so the hook may be gone.
+                hook = rehook(hook);
+            } else if msg.message == WM_TIMER {
+                hook = rehook(hook);
             }
         }
         UnhookWindowsHookEx(hook); // a no-op on the null of a hook that failed

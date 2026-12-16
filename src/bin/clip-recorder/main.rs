@@ -116,6 +116,9 @@ fn main() {
         Ok(capture) => capture,
         Err(e) => {
             log(&format!("capture folder not created: {e}"));
+            error_box(&format!(
+                "Clip Recorder could not create its capture folder in %TEMP%:\n{e}\n\nFree some disk space, then start it again."
+            ));
             return;
         }
     };
@@ -123,18 +126,30 @@ fn main() {
         Ok(tray) => tray,
         Err(e) => {
             log(&format!("tray icon failed: {e}"));
+            error_box(&format!(
+                "Clip Recorder could not add its icon to the taskbar:\n{e}\n\nStart it again once Windows has finished signing in."
+            ));
             return;
         }
     };
     let mut audio = audio::Audio::new(&config.loopback_device, &config.mic_device);
     audio.start();
     let hotkey = register_hotkey(&config.hotkey, &tray);
-    // At sign-in the GPU driver or DXGI may not be ready for the launch probe.
+    // At sign-in the GPU driver or DXGI may not be ready for the launch probe. Probing takes up
+    // to 40 s of ffmpeg runs: on the UI thread it froze the tray, Settings and the hotkey.
     slint::Timer::single_shot(Duration::from_secs(30), || {
-        with_app(|app| {
-            if app.capture.reprobe() {
-                app.start_capture(true);
-            }
+        let Some(ffmpeg) = with_app(|app| app.capture.reprobe_with()).flatten() else {
+            return;
+        };
+        std::thread::spawn(move || {
+            let found = capture::pipeline(&ffmpeg);
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(|app| {
+                    if app.capture.adopt(found) {
+                        app.start_capture(true);
+                    }
+                });
+            });
         });
     });
     let health = slint::Timer::default();
@@ -439,6 +454,13 @@ fn feedback(event: SaveEvent) -> Feedback {
             None,
             banner::HOLD_MS,
         ),
+        SaveEvent::Ended(Err(GiveUp::FolderNotWritable)) => (
+            Chime::Failed,
+            banner::State::Failed,
+            "Clip not saved: folder not writable",
+            None,
+            banner::HOLD_MS,
+        ),
         SaveEvent::Ended(Err(GiveUp::Error)) => (
             Chime::Failed,
             banner::State::Failed,
@@ -580,7 +602,13 @@ mod tests {
         let lost = feedback(SaveEvent::Ended(Err(GiveUp::Error)));
         // A capture dying at every start once answered every press "Not enough footage yet".
         let down = feedback(SaveEvent::Ended(Err(GiveUp::CaptureDown)));
-        for f in [&soon, &lost, &down] {
+        // A folder Windows refuses said only "Clip not saved": nothing the user could act on.
+        let refused = feedback(SaveEvent::Ended(Err(GiveUp::FolderNotWritable)));
+        assert!(
+            ![soon.text, lost.text, down.text].contains(&refused.text),
+            "a refused folder reads apart from every other end"
+        );
+        for f in [&soon, &lost, &down, &refused] {
             assert_eq!(
                 (f.chime, f.state),
                 (Chime::Failed, banner::State::Failed),

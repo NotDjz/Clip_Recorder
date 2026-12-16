@@ -51,6 +51,10 @@ exclude_re = [
     # GetAsyncKeyState's sign bit shows only for keys really held: the e2e
     # the_hotkey_saves_while_a_game_turns_hotkeys_off presses them (the fold is unit-tested).
     "src/bin/clip-recorder/hotkey_thread.rs:.*held_modifiers",
+    # Equivalent to the eye of a test: putting the keyboard hook back on any message instead of
+    # the minute timer's still leaves one working hook (the_keyboard_hook_is_put_back_... checks
+    # both paths exist).
+    "src/bin/clip-recorder/hotkey_thread.rs:.*replace == with != in register",
     # Equivalent: the stale-row screen's 2.0 * seg with seg = 1.
     "src/selection.rs:.*replace \\* with / in select",
 ]

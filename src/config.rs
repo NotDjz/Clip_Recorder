@@ -73,11 +73,14 @@ impl Config {
     /// Any text in, a valid Config out: a missing, broken or hand-edited file never stops the app.
     pub fn parse(json: &str) -> Config {
         let d = Config::default();
-        let Ok(serde_json::Value::Object(v)) = serde_json::from_str(json) else {
+        // A BOM from Notepad or PowerShell 5 is no JSON error.
+        let Ok(serde_json::Value::Object(v)) = serde_json::from_str(json.trim_start_matches('\u{feff}')) else {
             return d;
         };
         let number = |key: &str| match v.get(key) {
-            Some(serde_json::Value::Number(n)) => n.as_u64(),
+            Some(serde_json::Value::Number(n)) => n
+                .as_u64()
+                .or_else(|| n.as_f64().filter(|f| f.fract() == 0.0 && *f >= 0.0).map(|f| f as u64)),
             Some(serde_json::Value::String(s)) => s.trim().parse().ok(),
             _ => None,
         };
@@ -187,6 +190,24 @@ mod tests {
             (ClipFormat::Mp4.extension(), ClipFormat::Mkv.extension()),
             ("mp4", "mkv")
         );
+    }
+
+    /// Notepad's "UTF-8 with BOM" and Windows PowerShell 5's `Set-Content -Encoding UTF8` start the
+    /// file with U+FEFF: every hand edit was silently dropped for the defaults.
+    #[test]
+    fn a_utf8_bom_from_an_editor_keeps_the_hand_edits() {
+        let c = Config::parse("\u{feff}{\"fps\": 240, \"buffer_seconds\": 120}");
+        assert_eq!((c.fps, c.buffer_seconds), (240, 120));
+    }
+
+    /// A script that writes numbers as floats (120.0) means 120, like "120" does; a fraction or a
+    /// negative number is no setting.
+    #[test]
+    fn a_whole_float_number_is_read_as_that_number() {
+        let c = Config::parse(r#"{"fps": 120.0, "buffer_seconds": 90.0}"#);
+        assert_eq!((c.fps, c.buffer_seconds), (120, 90));
+        let c = Config::parse(r#"{"fps": 120.5, "buffer_seconds": -90.0}"#);
+        assert_eq!((c.fps, c.buffer_seconds), (60, 30));
     }
 
     #[test]

@@ -106,7 +106,13 @@ impl Banner {
                 std::ptr::null(),
             );
             SetLayeredWindowAttributes(hwnd, colorref(KEY), 0, LWA_COLORKEY);
-            SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            // Before Windows 10 2004 this fails, and the banner shows in every clip.
+            if SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) == 0 {
+                crate::logging::log(&format!(
+                    "banner not hidden from the capture (error {}): it will show in clips",
+                    windows_sys::Win32::Foundation::GetLastError()
+                ));
+            }
             Banner { hwnd }
         }
     }

@@ -8,6 +8,7 @@ use clip_recorder::settings::{device_at, device_choices, fps_choices, index_of};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 slint::slint! {
+    #[edition = "1.19"]
     import { Button, ComboBox, LineEdit, CheckBox, Palette } from "std-widgets.slint";
 
     global Ink {
@@ -144,6 +145,12 @@ slint::slint! {
         in-out property <int> monitor;
         in property <[string]> fps-options;
         in-out property <int> fps;
+        // Whether the user picked a frame rate: one the picker cannot show stays unless they do.
+        in-out property <bool> fps-touched;
+        public function fps-picked(index: int) {
+            fps = index;
+            fps-touched = true;
+        }
         property <int> chosen-fps: fps-options[fps].to-float();
         out property <bool> fps-capped: chosen-fps > monitor-max-fps[monitor];
         out property <string> capture-status: monitor-hardware[monitor] + "     "
@@ -250,7 +257,12 @@ slint::slint! {
                     Row { label: "Monitor"; ComboBox { model: monitors; current-index <=> monitor; } }
                     Row {
                         label: "Frame rate";
-                        ComboBox { model: fps-options; current-index <=> fps; width: 90px; }
+                        ComboBox {
+                            model: fps-options;
+                            current-index <=> fps;
+                            width: 90px;
+                            selected => { fps-touched = true; }
+                        }
                         Unit { text: "fps"; }
                         Rectangle {}
                     }
@@ -388,6 +400,7 @@ pub fn fill(
     let fps = fps_choices(hw.grabber == Grabber::Ddagrab);
     w.set_fps_options(strings(fps.iter().map(u32::to_string)));
     w.set_fps(index_of(&fps, config.fps) as i32);
+    w.set_fps_touched(false);
     w.set_buffer_options(strings(BUFFER_OPTIONS.iter().map(u32::to_string)));
     w.set_buffer(index_of(&BUFFER_OPTIONS, config.buffer_seconds) as i32);
     let (loopbacks, loopback) = device_choices(devices.0, &config.loopback_device);
@@ -433,7 +446,15 @@ pub fn read(w: &SettingsWindow, config: &Config, shown: &[ShownScreen]) -> Confi
     let default = crate::folders::clips("").display().to_string();
     Config {
         monitor: picked_screen(w.get_monitor().max(0) as usize, config, shown),
-        fps: number(w.get_fps_options(), w.get_fps(), config.fps),
+        fps: clip_recorder::settings::fps_read(
+            &w.get_fps_options()
+                .iter()
+                .filter_map(|s| s.parse().ok())
+                .collect::<Vec<u32>>(),
+            w.get_fps().max(0) as usize,
+            config.fps,
+            w.get_fps_touched(),
+        ),
         buffer_seconds: number(w.get_buffer_options(), w.get_buffer(), config.buffer_seconds),
         output_folder: if folder == default || folder.is_empty() {
             String::new()
@@ -531,7 +552,11 @@ pub fn adopt(w: &SettingsWindow) -> Option<windows_sys::Win32::Foundation::HWND>
                 LR_DEFAULTCOLOR,
             );
             if !icon.is_null() {
-                SendMessageW(hwnd, WM_SETICON, which as usize, icon as isize);
+                // The icon it replaces is ours, from the last adopt: one leaked per open otherwise.
+                let old = SendMessageW(hwnd, WM_SETICON, which as usize, icon as isize);
+                if old != 0 {
+                    DestroyIcon(old as _);
+                }
             }
         }
     }
@@ -570,11 +595,15 @@ mod tests {
 
     /// The testing platform is set once per thread: call this once per test.
     fn window(config: &Config) -> SettingsWindow {
+        window_on(config, Grabber::Ddagrab)
+    }
+
+    fn window_on(config: &Config, grabber: Grabber) -> SettingsWindow {
         let w = SettingsWindow::new().unwrap();
         // The second screen is on an adapter ddagrab cannot reach.
         let hw = Hardware {
             encoder: Encoder::Nvenc(clip_recorder::ffmpeg_cmd::Codec::Hevc),
-            grabber: Grabber::Ddagrab,
+            grabber,
         };
         let devices = (
             vec!["Speakers (Realtek)".into(), "Headphones (USB)".into()],
@@ -666,6 +695,23 @@ mod tests {
             (new.monitor, new.fps, new.loopback_device.as_str()),
             (MonitorChoice::Device(r"\\.\DISPLAY2".into()), 120, "Headphones (USB)")
         );
+    }
+
+    /// Launched on GDI (a driver not ready at sign-in), Settings offers 30/60 only: a 240 config
+    /// showed as 60, and a Save made for anything else wrote 60 down for good.
+    #[test]
+    fn a_save_on_gdi_keeps_an_fps_the_picker_could_not_show() {
+        i_slint_backend_testing::init_no_event_loop();
+        let config = Config {
+            fps: 240,
+            ..Config::default()
+        };
+        let w = window_on(&config, Grabber::Gdigrab);
+        assert_eq!(read(&w, &config, &shown()).fps, 240, "a Save for something else");
+        w.invoke_fps_picked(1);
+        assert_eq!(read(&w, &config, &shown()).fps, 60, "60 picked on purpose is saved");
+        w.invoke_fps_picked(0);
+        assert_eq!(read(&w, &config, &shown()).fps, 30, "a frame rate picked is saved");
     }
 
     /// A screen ddagrab cannot reach goes through GDI at 60 fps at most: Settings says so for the
