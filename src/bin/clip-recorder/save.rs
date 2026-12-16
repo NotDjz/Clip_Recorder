@@ -45,11 +45,22 @@ static RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize:
 /// Counts one running save for as long as it lives, a panicking worker included.
 struct Running;
 
+/// The longest a save started this session may run, in seconds: what quitting waits for.
+static BUDGET_S: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl Running {
-    fn new() -> Running {
+    /// `longest`: how long this save can run at most (its steps' time limits).
+    fn new(longest: Duration) -> Running {
         RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        BUDGET_S.fetch_max(longest.as_secs(), std::sync::atomic::Ordering::SeqCst);
         Running
     }
+}
+
+/// How long quitting waits for the running saves: the longest one's limits, plus a margin for
+/// its file work. A fixed 60 s gave up under a 1 GB clip's 130 s per step.
+pub fn budget() -> Duration {
+    Duration::from_secs(BUDGET_S.load(std::sync::atomic::Ordering::SeqCst))
 }
 
 impl Drop for Running {
@@ -98,7 +109,8 @@ pub fn start(capture: &Capture, audio: &Audio, ffmpeg: &Path, clip_seconds: u32,
     match prepare(&source, &mut wav, ffmpeg, clip_seconds, to, save_time, &id) {
         Ok(job) => {
             // Counted before the worker exists: a quit right after the press still waits.
-            let running = Running::new();
+            // Concat, mix, mux: three steps at most, each within the job's limit.
+            let running = Running::new(job.timeout * 3 + Duration::from_secs(10));
             std::thread::spawn(move || {
                 let _running = running;
                 let outcome = job.run();
@@ -416,7 +428,11 @@ mod tests {
     #[test]
     fn quitting_waits_for_a_running_save_and_only_up_to_its_limit() {
         assert!(wait_until_idle(Duration::ZERO), "no save running");
-        let save = Running::new();
+        let save = Running::new(Duration::from_secs(400));
+        assert!(
+            budget() >= Duration::from_secs(400),
+            "the wait must outlast the longest save, steps included"
+        );
         let start = Instant::now();
         assert!(
             !wait_until_idle(Duration::from_millis(200)),

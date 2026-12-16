@@ -291,9 +291,15 @@ fn the_folder_picker_opens_at_the_clip_folder() {
 #[test]
 fn what_the_app_opens_starts_out_of_its_job() {
     let main = code("src/bin/clip-recorder/main.rs", "//");
-    let open = between(&main, "fn open(", "\n}\n");
-    assert!(open.contains("job::spawn_outside("), "open() starts inside the job");
-    assert!(!main.contains("ShellExecuteW"), "ShellExecute starts inside the job");
+    let page = between(&main, "fn open_page(", "\n}\n");
+    assert!(
+        page.contains("job::spawn_outside("),
+        "open_page() starts the browser inside the job"
+    );
+    assert!(
+        !page.contains("ShellExecute"),
+        "ShellExecute starts the browser inside the job"
+    );
 }
 
 /// Quitting (or Windows ending the session, which leaves through the same teardown) during a
@@ -308,6 +314,14 @@ fn the_teardown_waits_for_running_saves_before_the_cleanup() {
         .expect("the teardown does not wait for saves");
     let cleanup = teardown.find("capture.cleanup()").expect("no cleanup in the teardown");
     assert!(wait < cleanup, "the capture's folder goes before the saves end");
+    // At the end of the session a watchdog ends the process after 5 s: it waits for them too.
+    let session = code("src/bin/clip-recorder/session.rs", "//");
+    let watchdog = between(&session, "WM_ENDSESSION && wparam", "return 0;");
+    let wait = watchdog
+        .find("save::wait_until_idle(")
+        .expect("the session's watchdog kills a running save");
+    let kill = watchdog.find("TerminateProcess(").expect("no watchdog");
+    assert!(wait < kill, "the session's watchdog kills a running save");
 }
 
 /// League of Legends turns registered hotkeys off in game: a low-level keyboard hook catches the

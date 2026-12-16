@@ -28,9 +28,11 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
         let _ = slint::quit_event_loop();
         // main() cannot resume while a modal loop (the folder picker, a message box) runs, nor
         // if the quit request failed: then end within 5 s without unwinding the UI, the job
-        // taking ffmpeg along, so an upgrade never waits on us and asks for a reboot.
+        // taking ffmpeg along, so an upgrade never waits on us and asks for a reboot. A save
+        // still running is waited for first: killing it lost the clip.
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_secs(5));
+            crate::save::wait_until_idle(crate::save::budget());
             log("still running 5 s after the end of the session: terminating");
             unsafe {
                 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};

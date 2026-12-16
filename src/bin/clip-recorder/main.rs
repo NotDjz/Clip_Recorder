@@ -167,7 +167,7 @@ fn main() {
         // A save still running needs its snapshots, and its ffmpeg dies with our job.
         if save::running() > 0 {
             log(&format!("waiting for {} running save(s)", save::running()));
-            if !save::wait_until_idle(Duration::from_secs(60)) {
+            if !save::wait_until_idle(save::budget()) {
                 log("gave up waiting for the running saves");
             }
         }
@@ -218,10 +218,10 @@ fn on_action(action: Action) {
         Action::OpenFolder => {
             if let Some(folder) = with_app(|app| folders::clips(&app.config.output_folder)) {
                 let _ = std::fs::create_dir_all(&folder);
-                open(&folder.to_string_lossy());
+                open_folder(&folder.to_string_lossy());
             }
         }
-        Action::Updates => open(RELEASES),
+        Action::Updates => open_page(RELEASES),
         Action::Save => save_clip(),
         Action::Settings => open_settings(),
     }
@@ -267,7 +267,7 @@ fn open_settings() {
             };
             w.on_save(apply_settings);
             w.on_browse(browse_folder);
-            w.on_check_updates(|| open(RELEASES));
+            w.on_check_updates(|| open_page(RELEASES));
             w.on_key_combination(|text, ctrl, alt, shift| {
                 hotkey::format(ctrl, alt, shift, &settings_window::key_name(&text))
                     .unwrap_or_default()
@@ -497,12 +497,32 @@ fn on_saved(outcome: save::Outcome) {
     with_app(|app| tell(app, feedback(SaveEvent::Ended(outcome))));
 }
 
-/// Opens a folder in Explorer or a page in the browser, through explorer.exe started out of our
-/// job: ShellExecute from inside it put the browser in the job, killed with the app. Explorer
-/// reports no failure for a target it cannot open; one that does not start is logged.
-fn open(target: &str) {
-    if let Err(e) = job::spawn_outside("explorer.exe", &[target]) {
-        log(&format!("could not open {target}: {e}"));
+/// Opens a folder in Explorer: the shell's own Explorer shows it, nothing of ours starts. A
+/// failure shows nothing on screen, so it is logged.
+fn open_folder(folder: &str) {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            wide("open").as_ptr(),
+            wide(folder).as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // ShellExecuteW reports success with a value above 32.
+    if result as isize <= 32 {
+        log(&format!("could not open {folder} (ShellExecute {})", result as isize));
+    }
+}
+
+/// Opens a page in the browser through explorer.exe started out of our job: ShellExecute from
+/// inside it started the browser in the job, killed with the app.
+fn open_page(url: &str) {
+    if let Err(e) = job::spawn_outside("explorer.exe", &[url]) {
+        log(&format!("could not open {url}: {e}"));
     }
 }
 
