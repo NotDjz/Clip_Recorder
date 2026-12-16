@@ -251,7 +251,8 @@ impl Capture {
                 let pid = running.child.id();
                 // A later launch kills this pid if we die before stop() runs and the job missed it.
                 let _ = std::fs::write(self.segment_dir.join(PID_FILE), pid.to_string());
-                if self.streak == 0 || restart::logs(self.streak) {
+                // A start with no death before it (streak 0) is always logged, like a first one.
+                if restart::logs(self.streak.max(1)) {
                     log(&format!(
                         "capture started: pid={pid} in_job={} fps={} buffer={} monitor={index} source={source:?}",
                         crate::job::contains(crate::job::handle(), &running.child),
@@ -458,6 +459,38 @@ mod tests {
         });
         assert!(died, "a dead capture was not noticed");
         capture.cleanup();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A capture that runs again past "too soon" is no longer down, whatever its streak, and one
+    /// that had lived long dies as a first death: the times come from the capture's own start.
+    #[test]
+    fn a_capture_is_down_only_while_it_keeps_dying() {
+        let root = root();
+        let mut capture = Capture::new_in(&root, fake_ffmpeg()).unwrap();
+        assert!(!capture.is_down(), "never started");
+        let alive = Command::new(fake_ffmpeg())
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        capture.running = Some(Running {
+            child: alive,
+            clock: Arc::new(Mutex::new(None)),
+            last_words: Arc::new(Mutex::new(VecDeque::new())),
+        });
+        capture.streak = 5;
+        capture.started_at = clock::now() - 1.0;
+        assert!(capture.is_down(), "restarted a second ago, after five quick deaths");
+        capture.started_at = clock::now() - 10.0;
+        assert!(!capture.is_down(), "running for 10 s: it saves what it has");
+        capture.stop();
+        // A failed start that had lived a minute: its death starts a new streak.
+        capture.wanted = true;
+        capture.streak = 5;
+        capture.started_at = clock::now() - 60.0;
+        assert!(capture.has_died());
+        assert_eq!(capture.streak(), 1, "a capture that had lived counted as a quick death");
         let _ = std::fs::remove_dir_all(&root);
     }
 
