@@ -158,9 +158,9 @@ pub fn index_of(options: &[u32], value: u32) -> usize {
 
 /// The fps Settings reads back from its picker. The picker shows only what the pipeline offers
 /// (30/60 on GDI): a 120/240 it cannot show sits on its last option, and a Save made for
-/// anything else wrote that down for good. Left where it was shown, the configured fps stays.
-pub fn fps_read(options: &[u32], picked: usize, configured: u32) -> u32 {
-    if !options.contains(&configured) && picked == index_of(options, configured) {
+/// anything else wrote that down for good. Unless the user picked one, the configured fps stays.
+pub fn fps_read(options: &[u32], picked: usize, configured: u32, user_picked: bool) -> u32 {
+    if !user_picked && !options.contains(&configured) {
         return configured;
     }
     options.get(picked).copied().unwrap_or(configured)
@@ -181,11 +181,16 @@ mod tests {
         let gdi = fps_choices(false);
         assert_eq!(gdi, [30, 60]);
         let shown = index_of(&gdi, 240);
-        assert_eq!(fps_read(&gdi, shown, 240), 240, "left as shown: still 240");
-        assert_eq!(fps_read(&gdi, 0, 240), 30, "a choice made is a choice");
-        assert_eq!(fps_read(&gdi, 1, 60), 60);
+        assert_eq!(fps_read(&gdi, shown, 240, false), 240, "left as shown: still 240");
+        assert_eq!(fps_read(&gdi, shown, 240, true), 60, "60 picked on purpose");
+        assert_eq!(fps_read(&gdi, 0, 240, true), 30, "a choice made is a choice");
+        assert_eq!(fps_read(&gdi, 1, 60, false), 60);
         let dxgi = fps_choices(true);
-        assert_eq!(fps_read(&dxgi, index_of(&dxgi, 120), 240), 120, "an offered one picked");
+        assert_eq!(
+            fps_read(&dxgi, index_of(&dxgi, 120), 240, true),
+            120,
+            "an offered one picked"
+        );
     }
 
     /// Each field on its own: every one of them restarts what it should, and only that.

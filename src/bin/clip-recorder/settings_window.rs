@@ -145,6 +145,12 @@ slint::slint! {
         in-out property <int> monitor;
         in property <[string]> fps-options;
         in-out property <int> fps;
+        // Whether the user picked a frame rate: one the picker cannot show stays unless they do.
+        in-out property <bool> fps-touched;
+        public function fps-picked(index: int) {
+            fps = index;
+            fps-touched = true;
+        }
         property <int> chosen-fps: fps-options[fps].to-float();
         out property <bool> fps-capped: chosen-fps > monitor-max-fps[monitor];
         out property <string> capture-status: monitor-hardware[monitor] + "     "
@@ -251,7 +257,12 @@ slint::slint! {
                     Row { label: "Monitor"; ComboBox { model: monitors; current-index <=> monitor; } }
                     Row {
                         label: "Frame rate";
-                        ComboBox { model: fps-options; current-index <=> fps; width: 90px; }
+                        ComboBox {
+                            model: fps-options;
+                            current-index <=> fps;
+                            width: 90px;
+                            selected => { fps-touched = true; }
+                        }
                         Unit { text: "fps"; }
                         Rectangle {}
                     }
@@ -389,6 +400,7 @@ pub fn fill(
     let fps = fps_choices(hw.grabber == Grabber::Ddagrab);
     w.set_fps_options(strings(fps.iter().map(u32::to_string)));
     w.set_fps(index_of(&fps, config.fps) as i32);
+    w.set_fps_touched(false);
     w.set_buffer_options(strings(BUFFER_OPTIONS.iter().map(u32::to_string)));
     w.set_buffer(index_of(&BUFFER_OPTIONS, config.buffer_seconds) as i32);
     let (loopbacks, loopback) = device_choices(devices.0, &config.loopback_device);
@@ -441,6 +453,7 @@ pub fn read(w: &SettingsWindow, config: &Config, shown: &[ShownScreen]) -> Confi
                 .collect::<Vec<u32>>(),
             w.get_fps().max(0) as usize,
             config.fps,
+            w.get_fps_touched(),
         ),
         buffer_seconds: number(w.get_buffer_options(), w.get_buffer(), config.buffer_seconds),
         output_folder: if folder == default || folder.is_empty() {
@@ -695,7 +708,9 @@ mod tests {
         };
         let w = window_on(&config, Grabber::Gdigrab);
         assert_eq!(read(&w, &config, &shown()).fps, 240, "a Save for something else");
-        w.set_fps(0);
+        w.invoke_fps_picked(1);
+        assert_eq!(read(&w, &config, &shown()).fps, 60, "60 picked on purpose is saved");
+        w.invoke_fps_picked(0);
         assert_eq!(read(&w, &config, &shown()).fps, 30, "a frame rate picked is saved");
     }
 

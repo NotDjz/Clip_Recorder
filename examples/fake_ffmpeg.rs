@@ -21,6 +21,9 @@ fn main() {
     // No arguments: `cargo test --examples` running it as a test. Nothing to do.
     let Some(out) = args.last() else { return };
     if name.ends_with("failprobe") {
+        use std::io::Write;
+        // A localized OS error in the ANSI code page first, as a French Windows prints it.
+        let _ = std::io::stderr().write_all(b"Acc\xe8s refus\xe9.\n");
         eprintln!();
         eprintln!("[hevc_nvenc @ 000001] OpenEncodeSessionEx failed: no encode device (1): (no details)");
         eprintln!("Error while opening encoder - maybe incorrect parameters");

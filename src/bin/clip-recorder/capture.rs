@@ -52,11 +52,13 @@ fn works(ffmpeg: &Path, input: &[String], codec: Codec) -> Result<(), String> {
     // Read aside: a full pipe would stall the probe until its timeout.
     let mut stderr = child.stderr.take();
     let reader = std::thread::spawn(move || {
-        let mut text = String::new();
+        // Bytes, not a String: a localized OS error in the ANSI code page (Accès refusé) is no
+        // UTF-8, and read_to_string kept nothing at all of it.
+        let mut bytes = Vec::new();
         if let Some(s) = stderr.as_mut() {
-            let _ = std::io::Read::read_to_string(s, &mut text);
+            let _ = std::io::Read::read_to_end(s, &mut bytes);
         }
-        text
+        String::from_utf8_lossy(&bytes).into_owned()
     });
     let status = crate::winutil::wait_or_kill(&mut child, Duration::from_secs(10), Duration::from_millis(20));
     let said = reader.join().unwrap_or_default();
@@ -592,7 +594,8 @@ mod tests {
         let fake = crate::save::tests::fake_ffmpeg(&root, "ffmpeg-failprobe");
         let input = ["-f", "lavfi", "-i", "testsrc"].map(String::from);
         let reason = works(&fake, &input, Codec::Hevc).expect_err("a failing probe passed");
-        assert!(reason.contains("OpenEncodeSessionEx failed"), "{reason:?}");
+        // Its first line is in the ANSI code page, as a French Windows prints an OS error.
+        assert!(reason.contains("refus"), "{reason:?}");
         let gone = root.join("no-such-ffmpeg.exe");
         assert!(works(&gone, &input, Codec::Hevc).is_err());
         let _ = std::fs::remove_dir_all(&root);
