@@ -286,6 +286,26 @@ fn the_folder_picker_opens_at_the_clip_folder() {
     );
 }
 
+/// Windows silently removes a low-level hook whose callback once runs past LowLevelHooksTimeout:
+/// installed once, the hotkey would stay dead in League of Legends (where RegisterHotKey is off)
+/// until a restart. The thread puts it back every minute, and at once when a WM_HOTKEY arrives
+/// (a live hook eats the press, so that message says the hook is gone).
+#[test]
+fn the_keyboard_hook_is_put_back_while_the_thread_runs() {
+    let thread = code("src/bin/clip-recorder/hotkey_thread.rs", "//");
+    let pump = between(&thread, "while GetMessageW", "UnhookWindowsHookEx(hook)");
+    let press = between(pump, "if is_press(", "}");
+    assert!(
+        press.contains("rehook("),
+        "a press RegisterHotKey caught leaves the hook gone"
+    );
+    assert!(
+        pump.contains("WM_TIMER") && pump.matches("rehook(").count() >= 2,
+        "never put back on a timer"
+    );
+    assert!(thread.contains("SetTimer("), "no timer to put the hook back");
+}
+
 /// "Check for updates" started the browser from inside our kill-on-close job: Brave joined it and
 /// died, every tab, when the app quit. What the app opens for the user starts out of the job.
 #[test]

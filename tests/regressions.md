@@ -108,3 +108,4 @@ machine, CI included.
 | R97 | A relative clip folder typed in Settings ("Clips", "D:Clips") resolved against the working directory (Program Files from the shortcut): every save failed | `a_typed_relative_folder_never_resolves_against_the_working_directory` |
 | R98 | A failed pipeline probe threw ffmpeg's stderr away: an NVENC that failed (a driver under 570, every session taken) dropped the capture to x264 + GDI with no reason in the log | `a_failed_probe_says_why` |
 | R99 | The line naming ddagrab's HRESULT, why a capture died, fell out of the last six stderr lines kept (1,662 deaths in the user's log gave no cause) | `the_last_words_keep_the_ddagrab_error` |
+| R100 | The keyboard hook was installed once: if Windows dropped it (a callback once late past LowLevelHooksTimeout), the hotkey stayed dead in League of Legends until a restart | `the_keyboard_hook_is_put_back_while_the_thread_runs` |
