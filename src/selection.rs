@@ -26,6 +26,8 @@ pub enum GiveUp {
     TooSoon,
     /// The capture dies at every start (`restart::down`): nothing to save until it runs.
     CaptureDown,
+    /// Windows refused the clips folder (Controlled Folder Access, read-only): the user can act.
+    FolderNotWritable,
     Error,
 }
 

@@ -219,18 +219,27 @@ fn prepare(
     let listed = created.is_ok();
     let written =
         created.and_then(|mut f| std::io::Write::write_all(&mut f, ffmpeg_cmd::concat_list(&snapshots).as_bytes()));
-    // The clip's name is reserved now: two saves in the same second each get their own.
-    let output = written
-        .and_then(|_| std::fs::create_dir_all(to.folder))
-        .and_then(|_| reserve_output(to.folder, &local_stamp(), to.format));
-    let Ok(output) = output else {
-        say("ABORT: concat list, output folder or clip name not writable".into());
+    let abandon = |why: String, reason: GiveUp| {
+        say(why);
         snapshots.iter().for_each(|p| drop(std::fs::remove_file(p)));
         // Only what this save created: a list that already existed is not ours.
         if listed {
             let _ = std::fs::remove_file(&list);
         }
-        return Err(GiveUp::Error);
+        Err(reason)
+    };
+    if let Err(e) = written {
+        return abandon(format!("ABORT: concat list not writable: {e}"), GiveUp::Error);
+    }
+    // The clip's name is reserved now: two saves in the same second each get their own. A
+    // folder Windows refuses is told apart: the user can allow the app or pick another one.
+    let output = std::fs::create_dir_all(to.folder).and_then(|_| reserve_output(to.folder, &local_stamp(), to.format));
+    let output = match output {
+        Ok(output) => output,
+        Err(e) => {
+            let why = format!("ABORT: clip folder {} not writable: {e}", to.folder.display());
+            return abandon(why, GiveUp::FolderNotWritable);
+        }
     };
 
     // The audio window is the video's: same end, same length as the concat's -t.
@@ -552,7 +561,46 @@ pub(crate) mod tests {
             t,
             "u",
         );
-        assert!(matches!(result, Err(GiveUp::Error)));
+        assert!(matches!(result, Err(GiveUp::FolderNotWritable)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Controlled Folder Access, a read-only share or a write-locked drive refuse the clip
+    /// (access denied): the save said only "Clip not saved", nothing about allowing the app or
+    /// picking another folder.
+    #[test]
+    fn a_clip_folder_that_refuses_writes_is_told_apart_from_a_lost_clip() {
+        let dir = temp("denied");
+        let t = now();
+        segments(&dir, t);
+        let clips = dir.join("clips");
+        std::fs::create_dir_all(&clips).unwrap();
+        // Everyone may not add a file or a folder here: what CFA answers (ERROR_ACCESS_DENIED).
+        let icacls = |args: &[&str]| {
+            assert!(
+                Command::new("icacls")
+                    .arg(&clips)
+                    .args(args)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        };
+        icacls(&["/deny", "*S-1-1-0:(WD,AD)"]);
+        let result = try_prepare(&dir, t - 60.0, t, &mut no_audio());
+        icacls(&["/remove:d", "*S-1-1-0"]);
+        assert!(
+            matches!(result, Err(GiveUp::FolderNotWritable)),
+            "an unwritable clip folder read like any lost clip"
+        );
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("snap_") || n.starts_with("concat_"))
+            .collect();
+        assert!(left.is_empty(), "the save left {left:?} behind");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

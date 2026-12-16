@@ -448,6 +448,13 @@ fn feedback(event: SaveEvent) -> Feedback {
             None,
             banner::HOLD_MS,
         ),
+        SaveEvent::Ended(Err(GiveUp::FolderNotWritable)) => (
+            Chime::Failed,
+            banner::State::Failed,
+            "Clip not saved: folder not writable",
+            None,
+            banner::HOLD_MS,
+        ),
         SaveEvent::Ended(Err(GiveUp::Error)) => (
             Chime::Failed,
             banner::State::Failed,
@@ -589,7 +596,13 @@ mod tests {
         let lost = feedback(SaveEvent::Ended(Err(GiveUp::Error)));
         // A capture dying at every start once answered every press "Not enough footage yet".
         let down = feedback(SaveEvent::Ended(Err(GiveUp::CaptureDown)));
-        for f in [&soon, &lost, &down] {
+        // A folder Windows refuses said only "Clip not saved": nothing the user could act on.
+        let refused = feedback(SaveEvent::Ended(Err(GiveUp::FolderNotWritable)));
+        assert!(
+            ![soon.text, lost.text, down.text].contains(&refused.text),
+            "a refused folder reads apart from every other end"
+        );
+        for f in [&soon, &lost, &down, &refused] {
             assert_eq!(
                 (f.chime, f.state),
                 (Chime::Failed, banner::State::Failed),
