@@ -170,13 +170,17 @@ fn main() {
     log("Clip Recorder exiting");
 }
 
-/// A dead ffmpeg is started again a second later; a dead audio stream is reopened.
+/// A dead ffmpeg is started again, a second later at first and longer while it keeps dying
+/// (`restart`); a dead audio stream is reopened.
 fn check_health() {
     // Never return before healing the audio: a capture stuck restarting once stopped a dead
     // loopback from ever coming back.
-    if with_app(|app| app.capture.has_died()).unwrap_or(false) {
-        log("capture ffmpeg died: restarting it");
-        slint::Timer::single_shot(Duration::from_secs(1), || {
+    if let Some(streak) = with_app(|app| app.capture.has_died().then(|| app.capture.streak())).flatten() {
+        let wait = clip_recorder::restart::delay(streak);
+        if clip_recorder::restart::logs(streak) {
+            log(&format!("capture ffmpeg died: restarting it in {}s", wait.as_secs()));
+        }
+        slint::Timer::single_shot(wait, || {
             with_app(|app| app.start_capture(false));
         });
     }
@@ -421,6 +425,13 @@ fn feedback(event: SaveEvent) -> Feedback {
             None,
             banner::HOLD_MS,
         ),
+        SaveEvent::Ended(Err(GiveUp::CaptureDown)) => (
+            Chime::Failed,
+            banner::State::Failed,
+            "Capture interrupted, retrying",
+            None,
+            banner::HOLD_MS,
+        ),
         SaveEvent::Ended(Err(GiveUp::Error)) => (
             Chime::Failed,
             banner::State::Failed,
@@ -445,6 +456,14 @@ fn tell(app: &App, f: Feedback) {
 
 fn save_clip() {
     with_app(|app| {
+        if app.capture.is_down() {
+            log(&format!(
+                "save: capture down ({} deaths in a row), nothing to save",
+                app.capture.streak()
+            ));
+            tell(app, feedback(SaveEvent::Ended(Err(GiveUp::CaptureDown))));
+            return;
+        }
         tell(
             app,
             feedback(SaveEvent::Pressed {
@@ -544,7 +563,9 @@ mod tests {
         );
         let soon = feedback(SaveEvent::Ended(Err(GiveUp::TooSoon)));
         let lost = feedback(SaveEvent::Ended(Err(GiveUp::Error)));
-        for f in [&soon, &lost] {
+        // A capture dying at every start once answered every press "Not enough footage yet".
+        let down = feedback(SaveEvent::Ended(Err(GiveUp::CaptureDown)));
+        for f in [&soon, &lost, &down] {
             assert_eq!(
                 (f.chime, f.state),
                 (Chime::Failed, banner::State::Failed),
@@ -552,5 +573,9 @@ mod tests {
             );
         }
         assert_ne!(soon.text, lost.text, "too soon must read differently from a lost clip");
+        assert!(
+            down.text != soon.text && down.text != lost.text,
+            "an interrupted capture reads apart from both"
+        );
     }
 }

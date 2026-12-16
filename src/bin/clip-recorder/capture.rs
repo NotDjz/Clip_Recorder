@@ -7,6 +7,7 @@ use crate::orphans::{PID_FILE, SEGMENT_DIR_PREFIX};
 use clip_recorder::clock::{self, ClockLine, Estimator, capture_pts};
 use clip_recorder::config::Config;
 use clip_recorder::ffmpeg_cmd::{self, Codec, Encoder, Grabber, Source};
+use clip_recorder::restart;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
@@ -87,6 +88,9 @@ pub struct Capture {
     running: Option<Running>,
     /// Started and not stopped: a capture that failed to spawn still counts as one to restart.
     wanted: bool,
+    /// The last stop was a death: the next start carries the streak on.
+    died: bool,
+    streak: u32,
     started_at: f64,
 }
 
@@ -116,6 +120,8 @@ impl Capture {
             grabber,
             running: None,
             wanted: false,
+            died: false,
+            streak: 0,
             started_at: 0.0,
         })
     }
@@ -168,18 +174,39 @@ impl Capture {
             .is_some_and(|r| matches!(r.child.try_wait(), Ok(None)))
     }
 
-    /// True if ffmpeg had been started and has since died (the health check restarts it).
+    /// Quick deaths in a row (`restart`): how long the next restart waits.
+    pub fn streak(&self) -> u32 {
+        self.streak
+    }
+
+    /// Dying at every start: a press says so rather than "not enough footage yet".
+    pub fn is_down(&mut self) -> bool {
+        let running_for = self.is_running().then(|| clock::now() - self.started_at);
+        restart::down(self.streak, running_for)
+    }
+
+    /// True once when ffmpeg had been started and has since died: the health check schedules
+    /// one restart, which may wait longer than its next tick.
     pub fn has_died(&mut self) -> bool {
         let died = self.wanted && !self.is_running();
-        if died && let Some(r) = &self.running {
+        if !died {
+            return false;
+        }
+        self.wanted = false;
+        self.died = true;
+        self.streak = restart::after_death(self.streak, clock::now() - self.started_at);
+        if restart::logs(self.streak)
+            && let Some(r) = &self.running
+        {
             let words = r.last_words.lock().unwrap_or_else(|e| e.into_inner());
             log(&format!(
-                "capture ffmpeg exited ({:?}): {}",
+                "capture ffmpeg exited ({:?}, death {} in a row): {}",
                 r.child.id(),
+                self.streak,
                 words.iter().cloned().collect::<Vec<_>>().join(" | ")
             ));
         }
-        died
+        true
     }
 
     /// How each screen would be captured now: what the capture starts with and Settings shows.
@@ -201,6 +228,10 @@ impl Capture {
             return;
         }
         self.wanted = true;
+        // Only a restart after a death carries the streak on: a chosen one starts it over.
+        if !std::mem::take(&mut self.died) {
+            self.streak = 0;
+        }
         self.started_at = clock::now();
         let _ = std::fs::create_dir_all(&self.segment_dir);
         // A restart starts from an empty set: mixing a dead capture's segments (its last one
@@ -220,12 +251,14 @@ impl Capture {
                 let pid = running.child.id();
                 // A later launch kills this pid if we die before stop() runs and the job missed it.
                 let _ = std::fs::write(self.segment_dir.join(PID_FILE), pid.to_string());
-                log(&format!(
-                    "capture started: pid={pid} in_job={} fps={} buffer={} monitor={index} source={source:?}",
-                    crate::job::contains(crate::job::handle(), &running.child),
-                    ffmpeg_cmd::effective_fps(config.fps, source.grabber()),
-                    config.buffer_seconds
-                ));
+                if self.streak == 0 || restart::logs(self.streak) {
+                    log(&format!(
+                        "capture started: pid={pid} in_job={} fps={} buffer={} monitor={index} source={source:?}",
+                        crate::job::contains(crate::job::handle(), &running.child),
+                        ffmpeg_cmd::effective_fps(config.fps, source.grabber()),
+                        config.buffer_seconds
+                    ));
+                }
                 self.running = Some(running);
             }
             Err(e) => {
@@ -260,6 +293,7 @@ impl Capture {
     /// Stops ffmpeg cleanly ("q" lets it close the segment), then harder.
     pub fn stop(&mut self) {
         self.wanted = false;
+        self.died = false;
         let Some(mut running) = self.running.take() else { return };
         if let Some(stdin) = running.child.stdin.as_mut() {
             let _ = stdin.write_all(b"q");
@@ -423,6 +457,34 @@ mod tests {
             capture.has_died()
         });
         assert!(died, "a dead capture was not noticed");
+        capture.cleanup();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A death is reported once (the restart waits longer than a health tick), counted in the
+    /// streak, and the capture counts as down from the third; a restart that was not a death
+    /// (Settings, a screen move) ends the streak.
+    #[test]
+    fn a_death_is_reported_once_and_counted_and_a_chosen_restart_ends_the_streak() {
+        let root = root();
+        let mut capture = Capture::new_in(&root, fake_ffmpeg()).unwrap();
+        let die = |capture: &mut Capture| {
+            capture.start(&Config::default(), &screens());
+            let died = (0..100).any(|_| {
+                std::thread::sleep(Duration::from_millis(50));
+                capture.has_died()
+            });
+            assert!(died, "a dead capture was not noticed");
+            assert!(!capture.has_died(), "the same death was reported twice");
+        };
+        for streak in 1..=3 {
+            die(&mut capture);
+            assert_eq!(capture.streak(), streak);
+        }
+        assert!(capture.is_down(), "three quick deaths and nothing running");
+        capture.stop();
+        capture.start(&Config::default(), &screens());
+        assert_eq!(capture.streak(), 0, "a chosen restart is not a death");
         capture.cleanup();
         let _ = std::fs::remove_dir_all(&root);
     }
